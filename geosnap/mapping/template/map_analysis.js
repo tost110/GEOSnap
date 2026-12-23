@@ -55,7 +55,7 @@
     var dLon = (lon2 - lon1) * toRad;
     var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
       Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-    return 2 * 6371000 * Math.asin(Math.sqrt(a));
+    return 2 * 6371000 * Math.asin(Math.sqrt(Math.min(1, a)));
   };
 
   G.bearingDegrees = function (lat1, lon1, lat2, lon2) {
@@ -268,8 +268,8 @@
   }
 
   // Popup description for G.bindContextActions: title and one "Check surroundings" target.
-  function contextDescription(label, lat, lon, extentMetres) {
-    return function () { return { title: label, targets: [G.checkTarget(label, lat, lon, extentMetres)] }; };
+  function contextDescription(label, lat, lon, extentMetres, sourceId) {
+    return function () { return { title: label, targets: [G.checkTarget(label, lat, lon, extentMetres, sourceId)] }; };
   }
 
   // Stays, gaps and the last known position of every shown source, in the source colour.
@@ -309,7 +309,7 @@
         ["Mean accuracy", accuracyKnown(stay) ? stay.mean_accuracy_m + " m" : "not reported"],
         ["Address", addressText(stay.address)]
       ]);
-      var stayActions = contextDescription("Stay " + stay.id + " · " + source.label, stay.lat, stay.lon, sourceAnalysis.parameters.stop_radius_m);
+      var stayActions = contextDescription("Stay " + stay.id + " · " + source.label, stay.lat, stay.lon, sourceAnalysis.parameters.stop_radius_m, source.id);
       G.bindContextActions(L.circle(latLng, { radius: sourceAnalysis.parameters.stop_radius_m, color: colour, weight: stay.is_last ? 4 : 2, fillColor: colour, fillOpacity: 0.25 })
         .bindRowsTooltip(function () { return textTooltip(rows); }), stayActions)
         .addTo(stayLayer);
@@ -341,7 +341,7 @@
         [G.recordNounTitle(source.id), last.line],
         ["Address", addressText(last.address)]
       ];
-      var lastActions = contextDescription("Last known · " + source.label, last.lat, last.lon, accuracyKnown(last) ? last.accuracy_m * G.accuracyScaleOf(source.id) : 0);
+      var lastActions = contextDescription("Last known · " + source.label, last.lat, last.lon, accuracyKnown(last) ? last.accuracy_m * G.accuracyScaleOf(source.id) : 0, source.id);
       G.bindContextActions(L.circleMarker([last.lat, last.lon], { radius: 11, color: "#ffffff", weight: 3, fillColor: colour, fillOpacity: 1 })
         .bindRowsTooltip(function () { return textTooltip(lastRows); }), lastActions)
         .addTo(lastLayer);
@@ -690,6 +690,80 @@
   drawSourceLayers();
   G.onSourcesChange(drawSourceLayers);
   G.onSourceColourChange(drawSourceLayers);
+
+  // Nearest actual report, including across the date line. Chord lengths on the
+  // unit sphere have the same ordering as great-circle distances. Split on the
+  // widest axis and skip boxes farther away than the best report found so far.
+  G.indexPlacePoints = function (points) {
+    function vector(lat, lon) {
+      if (Math.abs(lat) === 90) { return [0, 0, lat / 90]; }
+      var phi = lat * Math.PI / 180, lambda = (lon === -180 ? 180 : lon) * Math.PI / 180;
+      return [Math.cos(phi) * Math.cos(lambda), Math.cos(phi) * Math.sin(lambda), Math.sin(phi)];
+    }
+    function build(rows) {
+      var low = rows[0].xyz.slice(), high = low.slice();
+      rows.forEach(function (row) {
+        for (var i = 0; i < 3; i++) {
+          if (row.xyz[i] < low[i]) { low[i] = row.xyz[i]; }
+          if (row.xyz[i] > high[i]) { high[i] = row.xyz[i]; }
+        }
+      });
+      var box = { low: low, high: high }, axis = 0;
+      for (var i = 1; i < 3; i++) {
+        if (high[i] - low[i] > high[axis] - low[axis]) { axis = i; }
+      }
+      if (low[axis] === high[axis]) { box.rows = [rows[0]]; }
+      else if (rows.length <= 12) { box.rows = rows; }
+      else {
+        var mid = (low[axis] + high[axis]) / 2, left = [], right = [];
+        // A rounded midpoint can equal an endpoint. Always separate the two.
+        rows.forEach(function (row) { (row.xyz[axis] < mid || row.xyz[axis] === low[axis] ? left : right).push(row); });
+        box.left = build(left);
+        box.right = build(right);
+      }
+      return box;
+    }
+    if (!points.length) { return function () { return null; }; }
+    var root = build(points.map(function (point, index) {
+      return { point: point, index: index, xyz: vector(point.lat, point.lon) };
+    }));
+    return function (lat, lon) {
+      var q = vector(lat, lon), best = null, chord = Infinity, angle = Infinity;
+      var epsilon = 8 * Number.EPSILON; // allow for roundoff in the unit vectors
+      function lowerBound(box) {
+        var sum = 0;
+        for (var i = 0; i < 3; i++) {
+          var gap = Math.max(0, box.low[i] - q[i], q[i] - box.high[i]);
+          sum += gap * gap;
+        }
+        return Math.sqrt(sum);
+      }
+      function visit(box, bound) {
+        if (bound > chord + epsilon) { return; }
+        if (box.rows) {
+          box.rows.forEach(function (row) {
+            var x = row.xyz[0] - q[0], y = row.xyz[1] - q[1], z = row.xyz[2] - q[2];
+            var d = Math.sqrt(x * x + y * y + z * z);
+            if (d > chord + epsilon) { return; }
+            // The half-angle formula remains accurate even near antipodes.
+            var u = row.xyz[0] + q[0], v = row.xyz[1] + q[1], w = row.xyz[2] + q[2];
+            var arc = 2 * Math.atan2(d, Math.sqrt(u * u + v * v + w * w));
+            if (arc < angle - epsilon || (Math.abs(arc - angle) <= epsilon && row.index < best.index)) {
+              best = row;
+              chord = d;
+              angle = arc;
+            }
+          });
+          return;
+        }
+        var a = lowerBound(box.left), b = lowerBound(box.right);
+        if (a <= b) { visit(box.left, a); visit(box.right, b); }
+        else { visit(box.right, b); visit(box.left, a); }
+      }
+      visit(root, 0);
+      return { point: best.point, distance: 6371000 * angle };
+    };
+  };
 
   // A place badge: round, group colour, category emoji; live results dashed, far centres faded.
   window.GEOSNAP.placeMarker = function (place, category, live) {

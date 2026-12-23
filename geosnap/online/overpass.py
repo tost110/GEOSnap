@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import TypeVar
 
 from geosnap.analysis.geometry import haversine_distance_m
@@ -71,6 +71,7 @@ class OverpassAnswer:
     places: dict[str, list[Place]]
     remark: str | None = None
     truncated: bool = False
+    malformed: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +82,7 @@ class OverpassResult:
     remark: str | None = None
     skipped_categories: tuple[str, ...] = ()
     truncated: bool = False
+    malformed: int = 0
 
 
 class OverpassResponseError(ValueError):
@@ -176,7 +178,10 @@ def build_overpass_query(
     ``categories_within_radius``."""
     lines = [f"[out:json][timeout:{timeout_seconds}];", "("]
     for anchor in anchors:
-        around = f"(around:{radius_m},{anchor.latitude},{anchor.longitude})"
+        # Always use decimal degrees, even close to the equator or prime meridian.
+        lat = format(Decimal(str(anchor.latitude)), "f")
+        lon = format(Decimal(str(anchor.longitude)), "f")
+        around = f"(around:{radius_m},{lat},{lon})"
         for category in categories:
             for selector in selectors_for(category_by_key(category)):
                 lines.append(f"  nwr{selector}{around};")
@@ -232,12 +237,25 @@ def parse_places(
     if not isinstance(remark, str) or not remark.strip():
         remark = None
     places: dict[str, list[Place]] = {}
+    seen: set[tuple[str, int]] = set()
     malformed_count = 0
     for element in elements:
         if not isinstance(element, dict):
+            malformed_count += 1
+            continue
+        kind, osm_id = element.get("type"), element.get("id")
+        if (
+            kind not in ("node", "way", "relation")
+            or type(osm_id) is not int
+            or not 1 <= osm_id < 2**53
+        ):
+            malformed_count += 1
+            continue
+        if (kind, osm_id) in seen:
             continue
         tags = element.get("tags")
         if not isinstance(tags, dict):
+            malformed_count += 1
             continue
         string_tags = {str(key): str(value) for key, value in tags.items()}
         category = classify_place(string_tags, categories)
@@ -245,29 +263,38 @@ def parse_places(
             continue
         position = element if "lat" in element else element.get("center")
         if not isinstance(position, dict) or "lat" not in position or "lon" not in position:
+            malformed_count += 1
             continue
         try:
+            if isinstance(position["lat"], bool) or isinstance(position["lon"], bool):
+                raise ValueError("boolean coordinate")
             latitude = float(position["lat"])
             longitude = float(position["lon"])
-            if not (math.isfinite(latitude) and math.isfinite(longitude)):
-                raise ValueError("non-finite coordinate")
+            if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+                raise ValueError("invalid coordinate")
             place = Place(
                 category=category,
                 name=string_tags.get("name"),
                 latitude=latitude,
                 longitude=longitude,
-                osm_type=str(element.get("type", "unknown")),
-                osm_id=int(element.get("id", 0)),
+                osm_type=kind,
+                osm_id=osm_id,
                 tags=string_tags,
                 far_centre=_is_far_from_every_anchor(latitude, longitude, far_centre_context),
             )
         except (TypeError, ValueError, OverflowError):  # OverflowError: 1e400-sized numbers
             malformed_count += 1
             continue
+        seen.add((kind, osm_id))
         places.setdefault(category, []).append(place)
     if malformed_count:
         logger.warning("Overpass response: %d malformed element(s) skipped", malformed_count)
-    return OverpassAnswer(places=places, remark=remark, truncated=len(elements) >= OUTPUT_LIMIT)
+    return OverpassAnswer(
+        places=places,
+        remark=remark,
+        truncated=len(elements) >= OUTPUT_LIMIT,
+        malformed=malformed_count,
+    )
 
 
 def fetch_places(
@@ -311,4 +338,5 @@ def fetch_places(
         remark=answer.remark,
         skipped_categories=tuple(skipped),
         truncated=answer.truncated,
+        malformed=answer.malformed,
     )

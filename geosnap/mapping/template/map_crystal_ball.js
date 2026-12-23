@@ -203,7 +203,7 @@
     if (estimate.radii) {
       // Clicking a ring label offers a check of each ring's area.
       var ringTargets = ["p50", "p80", "p95"].map(function (key) {
-        var target = G.checkTarget("Crystal ball " + RING_STYLE[key].label + " ring · " + sourceName, centre.lat, centre.lon, estimate.radii[key]);
+        var target = G.checkTarget("Crystal ball " + RING_STYLE[key].label + " ring · " + sourceName, centre.lat, centre.lon, estimate.radii[key], selectedSourceId);
         target.fromCrystalBall = true;
         target.action = "Check the " + RING_STYLE[key].label + " ring";
         return target;
@@ -252,7 +252,7 @@
       var row = entry.row;
       G.bindContextActions(labelMarker([row.lat, row.lon], "crystal-candidate" + (weak ? " weak" : ""), text, 20, G.surroundingsAvailable), function () {
         var label = "Crystal ball candidate " + entry.rank + " · " + sourceName;
-        var candidateTarget = G.checkTarget(label, row.lat, row.lon, 0);
+        var candidateTarget = G.checkTarget(label, row.lat, row.lon, 0, selectedSourceId);
         candidateTarget.fromCrystalBall = true;
         return { title: label + " · " + placeName(row), targets: [candidateTarget] };
       }).addTo(layer);
@@ -974,7 +974,7 @@
     var check = element("button", "Check hazards in r95", "crystal-check-hazards");
     check.type = "button";
     check.addEventListener("click", function () {
-      G.checkSurroundings({ label: "Crystal ball r95 · " + G.sourceName(selectedSourceId), lat: last.lat, lon: last.lon, radius: r95, profile: "hazards", fromCrystalBall: true });
+      G.checkSurroundings({ label: "Crystal ball r95 · " + G.sourceName(selectedSourceId), sourceId: selectedSourceId, lat: last.lat, lon: last.lon, radius: r95, profile: "hazards", fromCrystalBall: true });
     });
     box.appendChild(check);
     return box;

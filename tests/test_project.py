@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from geosnap.extraction.gpx_reader import extract_gpx
 from geosnap.extraction.models import SourceDescriptor
 from geosnap.mapping.map_builder import _payload_parts, serialize_payload
+from geosnap.online.http_client import OnlineClient
 from geosnap.project.map_server import serve_map_file
 from geosnap.project.metadata import write_metadata
 from geosnap.project.pipeline import ProjectRequest, ProjectStatus, run_project
@@ -55,6 +56,75 @@ class ProjectTests(unittest.TestCase):
         )
         self.assertEqual(client.mock_calls, [])
         return result
+
+    def run_with_places(self, transport):
+        settings = Settings(
+            online=OnlineSettings(
+                nominatim_enabled=False, overpass_categories=["police", "park"]
+            ),
+            timezone=self.settings.timezone,
+        )
+        result = run_project(
+            self.request, settings, self.root, Mock(), lambda: False,
+            online_client=OnlineClient("test", transport=transport),
+        )
+        self.assertEqual(result.status, ProjectStatus.COMPLETED, result.error_message)
+        html = result.workspace.map_html_path.read_text(encoding="utf-8")
+        return result, read_map_payload(html)
+
+    def test_empty_overpass_answer_covers_both_queried_sources(self):
+        transport = Mock(return_value=b'{"elements":[]}')
+        result, payload = self.run_with_places(transport)
+        transport.assert_called_once()
+        self.assertIn("(around:250,51.0,-0.0000001)", result.online.overpass_query)
+        self.assertEqual(payload["online"]["overpass_anchors"], [
+            {"lat": 51, "lon": -0.0000001}, {"lat": 51, "lon": 8},
+        ])
+        self.assertEqual(payload["online"]["overpass_categories"], ["police", "park"])
+        self.assertTrue(payload["online"]["overpass_succeeded"])
+        self.assertEqual(payload["places"], {})
+
+    def test_failed_overpass_query_cannot_answer_a_check_offline(self):
+        with self.assertLogs("geosnap.project.pipeline", level="WARNING"):
+            result, payload = self.run_with_places(Mock(side_effect=TimeoutError("timeout")))
+        self.assertIn("timeout", result.online.overpass_error)
+        self.assertFalse(payload["online"]["overpass_succeeded"])
+        self.assertEqual(payload["places"], {})
+
+    def test_invalid_places_do_not_become_markers_or_a_complete_answer(self):
+        tags = {"amenity": "police"}
+        invalid = [
+            {"type": "node", "id": i, "tags": tags, "lat": lat, "lon": lon}
+            for i, (lat, lon) in enumerate([(91, 8), (51, -181), (True, 8), (51, None)], 1)
+        ]
+        park = {"type": "way", "id": 5, "tags": {"leisure": "park", "name": "Demo"},
+                "center": {"lat": 51.001, "lon": 8.001}}
+        invalid.extend([dict(park, id=True), dict(park, type="unknown"), dict(park, id=0)])
+        body = json.dumps({"elements": invalid + [park, park]}).encode()
+        with self.assertLogs("geosnap.online.overpass", level="WARNING"):
+            result, payload = self.run_with_places(Mock(return_value=body))
+        self.assertEqual(payload["online"]["overpass_malformed"], 7)
+        self.assertEqual(list(payload["places"]), ["park"])
+        self.assertEqual(len(payload["places"]["park"]), 1)
+        self.assertEqual(payload["places"]["park"][0]["name"], "Demo")
+        self.assertEqual(result.workspace.overpass_path.read_bytes(), body)
+
+    def test_undated_and_excluded_points_remain_selectable_without_automatic_lookup(self):
+        self.source.write_text('<gpx><wpt lat="51" lon="8"/></gpx>', encoding="utf-8")
+        self.request.sources[1].path.write_text(
+            "latitude,longitude,timestamp,accuracy\n51,9,2026-10-25T01:30:00Z,800\n",
+            encoding="utf-8",
+        )
+        transport = Mock()
+        _, payload = self.run_with_places(transport)
+        transport.assert_not_called()
+        self.assertEqual(payload["undated_points"][0]["s"], 1)
+        self.assertEqual(payload["points"][0]["s"], 2)
+        online = payload["online"]
+        self.assertFalse(online["overpass_succeeded"])
+        self.assertEqual(online["overpass_anchors"], [])
+        self.assertEqual(online["overpass_categories"], [])
+        self.assertEqual(online["overpass_configured_categories"], ["police", "park"])
 
     def test_offline_exports_at_the_end_of_daylight_saving_time(self):
         result = self.run_offline()

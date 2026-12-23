@@ -8,7 +8,7 @@ APP_NAME = "GEOSnap"
 AUTHOR_NAME = "ot2i7ba"
 AUTHOR_PAGE_URL = "https://github.com/ot2i7ba"
 COPYRIGHT_YEAR = 2026
-__version__ = "0.14.4"
+__version__ = "0.15.0"
 
 CONFIG_FILE_NAME = "config.toml"
 INPUT_DIR_NAME = "input"
