@@ -36,6 +36,9 @@ FILE_TEXT_MARK_REPLACEMENT = "(GEOSnap)"
 # Any coordinate, epoch or scaled integer fits; CPython refuses int() beyond 4300 digits.
 MAX_INTEGER_DIGITS = 40
 NUMBER_TOO_LONG_REASON = "number too long"
+# Keep the fractional digits inside the optional decimal-point group. Two runs
+# of digits with an optional point between them backtrack on long invalid cells.
+DECIMAL_PATTERN = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", re.ASCII)
 
 # Every timestamp any reader accepts lies in this window (UTC, end exclusive); outside it
 # a value is far more likely a default (0001-01-01, 1970-01-01) or a unit error than data.
@@ -334,6 +337,8 @@ FIELD_PARTS_MAX_CHARS = 500
 FIELD_VALUE_MAX_CHARS = 100
 FIELD_NAME_MAX_CHARS = 40
 NOTE_PART_SEPARATOR = " · "
+# Even empty fields need a separator between them.
+MAX_JOINABLE_PARTS = 1 + FIELD_PARTS_MAX_CHARS // len(NOTE_PART_SEPARATOR)
 # The separator's dot never occurs in field text, so a note splits back into its parts.
 SEPARATOR_DOT, SEPARATOR_DOT_REPLACEMENT = "·", "-"
 
@@ -371,17 +376,25 @@ def bounded_field_parts(
     (fields_noun "columns", full_record_reference "row in the source file, line 12")."""
     if not parts:
         return None
-    text = NOTE_PART_SEPARATOR.join(parts)
-    if len(text) <= FIELD_PARTS_MAX_CHARS:
-        return text
-    for kept_count in range(len(parts) - 1, -1, -1):
-        text = (
-            NOTE_PART_SEPARATOR.join(parts[:kept_count])
-            + f" … (+{len(parts) - kept_count} more {fields_noun}; full {full_record_reference})"
-        )
+    if len(parts) <= MAX_JOINABLE_PARTS:
+        text = NOTE_PART_SEPARATOR.join(parts)
         if len(text) <= FIELD_PARTS_MAX_CHARS:
+            return text
+    # Find the longest prefix first. Joining the whole row after dropping each
+    # field in turn takes quadratic time for a wide export.
+    used = -len(NOTE_PART_SEPARATOR)
+    for kept_count, part in enumerate(parts):
+        length = len(part) + len(NOTE_PART_SEPARATOR)
+        if used + length > FIELD_PARTS_MAX_CHARS:
             break
-    return text.strip()
+        used += length
+    while True:
+        omitted = len(parts) - kept_count
+        suffix = f" … (+{omitted} more {fields_noun}; full {full_record_reference})"
+        if not kept_count or used + len(suffix) <= FIELD_PARTS_MAX_CHARS:
+            return (NOTE_PART_SEPARATOR.join(parts[:kept_count]) + suffix).strip()
+        kept_count -= 1
+        used -= len(parts[kept_count]) + len(NOTE_PART_SEPARATOR)
 
 
 # Raw method texts (casefolded, without spaces, "-" and "_") by the method they name. Only

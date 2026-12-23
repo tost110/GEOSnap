@@ -677,6 +677,7 @@ output\2026\10\20261001_101500_Demo\
 - **`rejected_<stamp>.csv`** holds every record that was recognised but failed a check, with the reason.
 - **The analysis CSVs** hold one result per row: `stays_`, `gaps_`, `segments_`, and depending on the project `encounters_`, `shared_places_`, `case_places_` and `presence_matrix_`. Local times are written in ISO 8601 with their offset (`2026-10-25T02:30:00+02:00`).
 - **`route_<stamp>.gpx`** (GPX 1.1) and **`route_<stamp>.kml`** (KML 2.2) carry one track per source, waypoints for the stays and the last positions, and the encounters, for use in other mapping tools. Text from the records is marked as such (`record note: …`), so it cannot be mistaken for GEOSnap's own.
+- **Time precision.** The point CSV, GPX and KML exports preserve fractional seconds up to the microsecond when present. The segment CSV and analysis JSON keep the corresponding elapsed seconds.
 - **`analysis.json`** holds every analysis result and every parameter in one file, for further processing.
 - **`metadata.json`** documents the run: the sources with file name, size, SHA-256, encoding, format and status, the CSV mappings, the settings used, the counts, the online services and the hashes of the files written before it.
 - **`GEOSnap.log`** is the complete log of this run, with UTC timestamps.
@@ -694,7 +695,11 @@ To check a project folder, or a copy of it after it was handed over:
 GEOSnap.exe --verify "<project folder>"
 ```
 
-The check prints one line per file (`OK`, `MISMATCH`, `MISSING`, or `EXTRA` for a file the manifest does not list), checks both hash chains and prints their record count and the hash of their last line, and finally checks whether the source files at their recorded paths are still unchanged. It ends with exit code 0 when everything matches, 1 on any deviation and 2 on a call error.
+The check prints one line per file (`OK`, `MISMATCH`, `MISSING`, or `EXTRA` for a file the manifest does not list), checks both hash chains and prints their record count and the hash of their last line, and finally checks whether the source files at their recorded paths are still unchanged. It returns 0 when no deviation was detected, 1 on any deviation and 2 on a call error.
+
+An empty manifest, duplicate paths and a missing final line feed in a record chain count as deviations. GEOSnap skips links inside the project, including linked directories. A link in place of the manifest prevents verification.
+
+**Source verification incomplete** means that GEOSnap could not compare every original with a whole-file hash. This can happen when a project has moved, a source is on a network share or a run stopped before it finished reading. The report lists each available reason. These cases alone leave the exit code at 0. A changed original that GEOSnap could compare produces a deviation.
 
 > [!TIP]
 > The check is strict by design: every file the manifest does not list is a deviation. That includes files Windows or Office create on their own, such as `Thumbs.db`, `desktop.ini` or the `~$` lock file Excel leaves while a CSV is open. Close the programs and remove such files from a copy before checking it, or note them as explained deviations.

@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import secrets
+import shutil
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -89,17 +91,22 @@ class MapRequestHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND)
             return
         try:
-            map_bytes = self.server.map_path.read_bytes()
+            map_file = self.server.map_path.open("rb")
         except OSError as error:
             logger.warning("Map server cannot read %s: %s", self.server.map_path, error)
             self.send_error(HTTPStatus.NOT_FOUND)
             return
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", MAP_CONTENT_TYPE)
-        self.send_header("Content-Length", str(len(map_bytes)))
-        self.end_headers()
-        if include_body:
-            self.wfile.write(map_bytes)
+        with map_file:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", MAP_CONTENT_TYPE)
+            self.send_header("Content-Length", str(os.fstat(map_file.fileno()).st_size))
+            self.end_headers()
+            if include_body:
+                # Large maps can exceed 100 MB. Keep just one buffer per browser request.
+                try:
+                    shutil.copyfileobj(map_file, self.wfile, length=256 * 1024)
+                except (ConnectionError, TimeoutError):
+                    self.close_connection = True
 
     def do_POST(self) -> None:  # noqa: N802
         if self.headers.get("Host") not in self.server.allowed_hosts:

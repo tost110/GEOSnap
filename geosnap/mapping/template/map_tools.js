@@ -34,7 +34,8 @@
 
   // ---- accuracy filter -------------------------------------------------
   var maxRadius = 1;
-  G.allPoints.forEach(function (p) { if (p.radius > maxRadius) { maxRadius = p.radius; } });
+  G.allPoints.forEach(function (p) { if (p.acc_known !== false && p.radius > maxRadius) { maxRadius = p.radius; } });
+  (payload.undated_points || []).forEach(function (r) { if (r.acc_known !== false && r.acc > maxRadius) { maxRadius = r.acc; } });
   var accuracySlider = byId("accuracy-filter");
   var accuracyValue = byId("accuracy-filter-value");
   accuracySlider.max = String(Math.ceil(maxRadius));
@@ -633,7 +634,7 @@
     var header = ["line_number", "latitude", "longitude", "latitude_accuracy_m", "longitude_accuracy_m", "accuracy_radius_m", "timestamp_utc", "timestamp_local", "local_timezone", "duplicate_count",
       "source_id", "source_label", "record_label", "record_note", "accuracy_known", "original_line"];
     var rows = G.lastVisible.map(function (p) {
-      return [p.n, p.lat, p.lon, p.lat_acc, p.lon_acc, p.radius, p.utc, G.localIso(p.local, p.off), p.zone, p.dup,
+      return [p.n, p.lat, p.lon, p.lat_acc, p.lon_acc, p.radius, p.utc, G.localIso(p.local + G.secondFraction(p.utcSeconds), p.off), p.zone, p.dup,
         p.s, G.sourceName(p.s), p.lbl, p.note, p.acc_known !== false, p.line].map(csvCell).join(",");
     });
     // Records without a timestamp: the same columns, the time and duplicate cells empty.
@@ -648,7 +649,7 @@
     var features = G.lastVisible.map(function (p) {
       return { type: "Feature", geometry: { type: "Point", coordinates: [p.lon, p.lat] },
         properties: { source_id: p.s, source_label: G.sourceName(p.s), line_number: p.n, accuracy_radius_m: p.radius, accuracy_known: p.acc_known !== false,
-          record_label: p.lbl, record_note: p.note, timestamp_utc: p.utc, timestamp_local: G.localIso(p.local, p.off), duplicate_count: p.dup, original_line: p.line } };
+          record_label: p.lbl, record_note: p.note, timestamp_utc: p.utc, timestamp_local: G.localIso(p.local + G.secondFraction(p.utcSeconds), p.off), duplicate_count: p.dup, original_line: p.line } };
     });
     G.lastVisibleUndated.forEach(function (r) {
       features.push({ type: "Feature", geometry: { type: "Point", coordinates: [r.lon, r.lat] },
@@ -668,10 +669,24 @@
   function xmlEscape(text) {
     return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
+  // GPX coordinates are decimal values. Very small numbers stringify as 1e-7.
+  function gpxCoordinate(value) {
+    var text = String(value);
+    var parts = /^(-?)(\d)(?:\.(\d+))?e-(\d+)$/.exec(text);
+    return parts ? parts[1] + "0." + "0".repeat(Number(parts[4]) - 1) + parts[2] + (parts[3] || "") : text;
+  }
   byId("export-gpx").addEventListener("click", function () {
     var lines = ['<?xml version="1.0" encoding="UTF-8"?>',
       '<gpx version="1.1" creator="' + xmlEscape(payload.provenance.application) + ' (derived export)" xmlns="http://www.topografix.com/GPX/1/1">'];
     var view = G.filterDescription();
+    // GPX 1.1 requires all waypoints to precede the tracks.
+    // Records without a timestamp are waypoints: a track point without a time says nothing
+    // about the order of the track.
+    G.lastVisibleUndated.forEach(function (r) {
+      var accuracy = r.acc_known === false ? "accuracy not reported" : "±" + r.acc + " m";
+      lines.push('<wpt lat="' + gpxCoordinate(r.lat) + '" lon="' + gpxCoordinate(r.lon) + '"><name>' + xmlEscape(r.lbl || (G.recordNoun(r.s) + " " + r.n)) + "</name>" +
+        "<desc>" + xmlEscape("no timestamp in the record; " + accuracy + "; " + G.sourceName(r.s)) + "</desc></wpt>");
+    });
     // One track per shown source: devices of different people never form one track.
     G.visibleSources().forEach(function (source) {
       var track = G.lastVisibleBySource[source.id] || [];
@@ -679,16 +694,9 @@
       lines.push("<trk><name>" + xmlEscape(payload.project + " · " + source.label + " (shown range, derived)") + "</name><desc>" + xmlEscape(view) + "</desc><trkseg>");
       track.forEach(function (p) {
         var accuracy = p.acc_known === false ? "accuracy not reported" : "±" + p.radius + " m";
-        lines.push('<trkpt lat="' + p.lat + '" lon="' + p.lon + '"><time>' + xmlEscape(p.utc.replace("+00:00", "Z")) + "</time><desc>" + xmlEscape(accuracy + "; " + recordName(p)) + "</desc></trkpt>");
+        lines.push('<trkpt lat="' + gpxCoordinate(p.lat) + '" lon="' + gpxCoordinate(p.lon) + '"><time>' + xmlEscape(p.utc.replace("+00:00", "Z")) + "</time><desc>" + xmlEscape(accuracy + "; " + recordName(p)) + "</desc></trkpt>");
       });
       lines.push("</trkseg></trk>");
-    });
-    // Records without a timestamp are waypoints: a track point without a time says nothing
-    // about the order of the track.
-    G.lastVisibleUndated.forEach(function (r) {
-      var accuracy = r.acc_known === false ? "accuracy not reported" : "±" + r.acc + " m";
-      lines.push('<wpt lat="' + r.lat + '" lon="' + r.lon + '"><name>' + xmlEscape(r.lbl || (G.recordNoun(r.s) + " " + r.n)) + "</name>" +
-        "<desc>" + xmlEscape("no timestamp in the record; " + accuracy + "; " + G.sourceName(r.s)) + "</desc></wpt>");
     });
     lines.push("</gpx>");
     G.downloadBlob(derivedName("gpx"), new Blob([lines.join("\n")], { type: "application/gpx+xml" }));

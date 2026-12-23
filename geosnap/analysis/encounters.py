@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, tzinfo
 from itertools import combinations, groupby
 from typing import NamedTuple
 
-from geosnap.analysis.geometry import haversine_distance_m
+from geosnap.analysis.geometry import EARTH_RADIUS_M, haversine_distance_m, haversine_from_deltas_m
 from geosnap.analysis.models import Stay
 from geosnap.analysis.report import local_stamp
 from geosnap.extraction.models import GeoPoint
@@ -149,7 +149,8 @@ class _Hit(NamedTuple):
     smallest_offset_seconds: float
 
 
-METRES_PER_DEGREE_LATITUDE = 111_195.0
+# Round down so the latitude pre-filter can never reject a pair on the boundary.
+_MIN_METRES_PER_DEGREE = math.floor(math.radians(1.0) * EARTH_RADIUS_M)
 
 
 def _coincidences(
@@ -158,83 +159,71 @@ def _coincidences(
     max_minutes: int,
     max_distance_m: int,
 ) -> list[_Hit]:
-    """Each point paired with its nearest coinciding counterpart, in both directions.
+    """Pair each point with its nearest coinciding counterpart, breaking ties by time.
 
-    Keeping only the nearest counterpart per point bounds the hits by len(a) + len(b)
-    instead of every pair inside the time window; the participating points, the event
-    bounds and the minimum distance stay the same.
+    Sweep the time window once for both directions. Keep at most one pair per record
+    and track the smallest time offset separately: the nearest point in time need not
+    be the nearest in space. Input lists must be chronological.
     """
-    hits = _nearest_counterparts(points_a, points_b, max_minutes, max_distance_m, a_first=True)
-    hits += _nearest_counterparts(points_b, points_a, max_minutes, max_distance_m, a_first=False)
-    hits.sort(key=lambda hit: (_hit_start(hit), _hit_end(hit)))
-    return hits
-
-
-def _nearest_counterparts(
-    points: Sequence[GeoPoint],
-    counterparts: Sequence[GeoPoint],
-    max_minutes: int,
-    max_distance_m: int,
-    a_first: bool,
-) -> list[_Hit]:
-    """Two-pointer sweep: the window of counterparts only ever moves forward in time.
-
-    Times, coordinates and accuracies are read into plain float lists first; the inner loop
-    runs on numbers only.
-    """
-    window_seconds = max_minutes * 60.0
-    minimum_threshold_m = float(max_distance_m)
-    counterpart_seconds = [point.timestamp_utc.timestamp() for point in counterparts]
-    counterpart_latitudes = [point.latitude for point in counterparts]
-    counterpart_longitudes = [point.longitude for point in counterparts]
-    counterpart_accuracies = [point.uncertainty_radius_m for point in counterparts]
-    counterpart_count = len(counterparts)
+    if not points_a or not points_b:
+        return []
+    window = timedelta(minutes=max_minutes)
+    times_b = [point.timestamp_utc for point in points_b]
+    latitudes_b = [point.latitude for point in points_b]
+    longitudes_b = [point.longitude for point in points_b]
+    cosines_b = [math.cos(math.radians(lat)) for lat in latitudes_b]
+    accuracies_b = [point.uncertainty_radius_m for point in points_b]
+    # The closest pair is ordered by distance, time offset, then input order.
+    nearest_b: list[tuple[float, timedelta, int] | None] = [None] * len(points_b)
+    smallest_b = [window] * len(points_b)
     hits: list[_Hit] = []
-    window_start = 0
-    for point in points:
-        seconds = point.timestamp_utc.timestamp()
+    start = end = 0
+    fixed_threshold = float(max_distance_m)
+    for i, point in enumerate(points_a):
+        instant = point.timestamp_utc
+        while start < len(times_b) and instant - times_b[start] > window:
+            start += 1
+        end = max(start, end)
+        while end < len(times_b) and times_b[end] - instant <= window:
+            end += 1
+
+        accuracy = point.uncertainty_radius_m
         latitude = point.latitude
         longitude = point.longitude
-        accuracy = point.uncertainty_radius_m
-        # Equirectangular metres per degree of longitude at this latitude: comparing squared
-        # planar distances avoids trigonometry in the inner loop; the error is below 0.01 %
-        # at encounter distances. The exact great-circle distance is computed once, for the
-        # nearest counterpart.
-        metres_per_degree_longitude = METRES_PER_DEGREE_LATITUDE * math.cos(math.radians(latitude))
-        earliest = seconds - window_seconds
-        while window_start < counterpart_count and counterpart_seconds[window_start] < earliest:
-            window_start += 1
-        latest = seconds + window_seconds
-        nearest_index = -1
-        nearest_squared_m2 = 0.0
-        smallest_offset_seconds = window_seconds
-        index = window_start
-        while index < counterpart_count and counterpart_seconds[index] <= latest:
-            threshold_m = max(minimum_threshold_m, accuracy + counterpart_accuracies[index])
-            north_m = (counterpart_latitudes[index] - latitude) * METRES_PER_DEGREE_LATITUDE
-            if -threshold_m <= north_m <= threshold_m:
-                east_m = (
-                    _longitude_offset(longitude, counterpart_longitudes[index])
-                    * metres_per_degree_longitude
-                )
-                squared_m2 = north_m * north_m + east_m * east_m
-                if squared_m2 <= threshold_m * threshold_m:
-                    offset_seconds = abs(counterpart_seconds[index] - seconds)
-                    if offset_seconds < smallest_offset_seconds:
-                        smallest_offset_seconds = offset_seconds
-                    if nearest_index < 0 or squared_m2 < nearest_squared_m2:
-                        nearest_index = index
-                        nearest_squared_m2 = squared_m2
-            index += 1
-        if nearest_index >= 0:
-            nearest = counterparts[nearest_index]
-            distance_m = haversine_distance_m(
-                latitude, longitude, nearest.latitude, nearest.longitude
+        cosine = math.cos(math.radians(latitude))
+        nearest_a: tuple[float, timedelta, int] | None = None
+        smallest_a = window
+        for j in range(start, end):
+            combined = accuracy + accuracies_b[j]
+            # North-south separation is a lower bound. The final test uses the
+            # great circle even near the poles or across the antimeridian.
+            delta_latitude = latitudes_b[j] - latitude
+            north = abs(delta_latitude) * _MIN_METRES_PER_DEGREE
+            if north > fixed_threshold and north > combined:
+                continue
+            distance = haversine_from_deltas_m(
+                delta_latitude, longitudes_b[j] - longitude, cosine * cosines_b[j]
             )
-            if a_first:
-                hits.append(_Hit(point, nearest, distance_m, smallest_offset_seconds))
-            else:
-                hits.append(_Hit(nearest, point, distance_m, smallest_offset_seconds))
+            if distance > fixed_threshold and distance > combined:
+                continue
+            offset = abs(instant - times_b[j])
+            if offset < smallest_a:
+                smallest_a = offset
+            if offset < smallest_b[j]:
+                smallest_b[j] = offset
+            if nearest_a is None or (distance, offset, j) < nearest_a:
+                nearest_a = (distance, offset, j)
+            previous = nearest_b[j]
+            if previous is None or (distance, offset, i) < previous:
+                nearest_b[j] = (distance, offset, i)
+        if nearest_a is not None:
+            distance, _, j = nearest_a
+            hits.append(_Hit(point, points_b[j], distance, smallest_a.total_seconds()))
+    for j, pair in enumerate(nearest_b):
+        if pair is not None:
+            distance, _, i = pair
+            hits.append(_Hit(points_a[i], points_b[j], distance, smallest_b[j].total_seconds()))
+    hits.sort(key=lambda hit: (_hit_start(hit), _hit_end(hit)))
     return hits
 
 
@@ -626,8 +615,8 @@ def encounter_to_document(encounter: Encounter, display_tz: tzinfo | None) -> di
         "displacement_m": round(encounter.displacement_m, 1),
         "path_excluded_m": round(encounter.path_excluded_m, 1),
         "implausible_steps": encounter.implausible_steps,
-        "min_time_offset_seconds": round(encounter.min_time_offset_seconds, 3),
-        "closest_pair_offset_seconds": round(encounter.closest_pair_offset_seconds, 3),
+        "min_time_offset_seconds": encounter.min_time_offset_seconds,
+        "closest_pair_offset_seconds": encounter.closest_pair_offset_seconds,
         "coincided_within_accuracy_only": encounter.coincided_within_accuracy_only,
         "time_ambiguity_seconds": encounter.time_ambiguity_seconds,
         "path_parts": [

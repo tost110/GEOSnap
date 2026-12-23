@@ -36,7 +36,7 @@
   var viewTimeline = byId("view-timeline");
   var keyBox = byId("timeline-key");
 
-  function utcSeconds(text) { return Date.parse(text) / 1000; }
+  var utcSeconds = G.utcSeconds;
   function byStart(a, b) { return a.start - b.start; }
   // Index of the last entry whose key is <= value (-1 when none).
   function lastAtOrBefore(entries, value, key) {
@@ -72,12 +72,17 @@
   ((analysis && analysis.shared_places) || []).forEach(function (place) {
     var visits = place.visits.map(function (visit) {
       return { visit: visit, start: utcSeconds(visit.arrive_utc), end: utcSeconds(visit.leave_utc) };
-    });
+    }).sort(byStart);
+    // In start order only the visits that begin by the current departure can overlap.
+    // Keep the source order in the tooltip and CSV even when source B arrived first.
     for (var i = 0; i < visits.length; i++) {
-      for (var j = i + 1; j < visits.length; j++) {
-        var a = visits[i], b = visits[j];
-        if (a.visit.source_id === b.visit.source_id || a.start > b.end || b.start > a.end) { continue; }
-        overlaps.push({ place: place, a: a.visit, b: b.visit, start: Math.max(a.start, b.start), end: Math.min(a.end, b.end) });
+      var a = visits[i];
+      for (var j = i + 1; j < visits.length && visits[j].start <= a.end; j++) {
+        var b = visits[j];
+        if (a.visit.source_id === b.visit.source_id) { continue; }
+        var aFirst = a.visit.source_id < b.visit.source_id;
+        overlaps.push({ place: place, a: aFirst ? a.visit : b.visit, b: aFirst ? b.visit : a.visit,
+          start: b.start, end: Math.min(a.end, b.end) });
       }
     }
   });
@@ -114,11 +119,11 @@
   function clockText(seconds) { return G.localTextAt(seconds).slice(11); }
   function durationText(seconds) { return G.formatDuration(seconds / 60); }
   function utcIso(seconds) {
-    return new Date(seconds * 1000).toISOString().replace(".000Z", "Z").replace("Z", "+00:00");
+    return new Date(Math.floor(seconds) * 1000).toISOString().slice(0, 19) + G.secondFraction(seconds) + "+00:00";
   }
   function localIso(seconds) {
     var local = G.utcToLocal(seconds);
-    return G.localIso(local.local, local.offset);
+    return G.localIso(local.local + G.secondFraction(seconds), local.offset);
   }
 
   // Report spans between the first and last report in the range, broken by the gaps.
@@ -442,13 +447,13 @@
     });
 
     // Overlapping visits at shared places: outlined on every lane of the pair that is shown.
-    model.overlaps.forEach(function (entry) {
+    model.overlaps.forEach(function (entry, overlapIndex) {
       [entry.a.source_id, entry.b.source_id].forEach(function (sourceId) {
         var index = model.laneIndex[sourceId];
         if (index === undefined) { return; }
         var left = x(entry.start);
         svgNode("rect", { x: left - 2, y: laneCentre(index) - BAR_HEIGHT / 2 - 3, width: Math.max(4, x(entry.end) - left + 4), height: BAR_HEIGHT + 6, rx: 4,
-          "class": "tl-overlap", "data-overlap": String(model.overlaps.indexOf(entry)) }, scrolling);
+          "class": "tl-overlap", "data-overlap": String(overlapIndex) }, scrolling);
       });
     });
 

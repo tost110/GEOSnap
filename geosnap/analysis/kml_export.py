@@ -19,9 +19,11 @@ from geosnap.analysis.gpx_export import (
     qualified_name,
     record_field_text,
     stay_bounds_text,
+    xml_coordinate,
 )
 from geosnap.analysis.models import SourceAnalysis
 from geosnap.extraction.models import record_noun
+from geosnap.timezones import xml_utc_time
 
 KML_NAMESPACE = "http://www.opengis.net/kml/2.2"
 # KML colours are aabbggrr.
@@ -40,13 +42,9 @@ def _tag(name: str) -> str:
     return f"{{{KML_NAMESPACE}}}{name}"
 
 
-def _when(moment_utc: datetime) -> str:
-    return moment_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def _coordinates(longitude: float, latitude: float) -> str:
     """Full precision: a forensic export must not round the recorded position."""
-    return f"{longitude},{latitude},0"
+    return f"{xml_coordinate(longitude)},{xml_coordinate(latitude)},0"
 
 
 def _style(document: ET.Element, identifier: str, colour: str, line_width: str | None) -> None:
@@ -80,7 +78,7 @@ def _point_placemark(
     # KML 2.2 schema order: the time primitive precedes styleUrl, the geometry comes last.
     if when is not None:
         timestamp = ET.SubElement(placemark, _tag("TimeStamp"))
-        ET.SubElement(timestamp, _tag("when")).text = _when(when)
+        ET.SubElement(timestamp, _tag("when")).text = xml_utc_time(when)
     ET.SubElement(placemark, _tag("styleUrl")).text = f"#{style_id}"
     point = ET.SubElement(placemark, _tag("Point"))
     ET.SubElement(point, _tag("coordinates")).text = _coordinates(longitude, latitude)
@@ -131,7 +129,7 @@ def write_kml(
                 "; ".join(
                     text
                     for text in (
-                        f"{_when(point.timestamp_utc)} {accuracy}",
+                        f"{xml_utc_time(point.timestamp_utc)} {accuracy}",
                         record_field_text("name", point.label),
                         record_field_text("note", point.note),
                     )
@@ -153,8 +151,8 @@ def write_kml(
                     entry.source.label,
                     multiple_sources,
                 ),
-                f"{_when(stay.arrive_utc)} to {_when(stay.leave_utc)}, {stay.point_count} points; "
-                f"{stay_bounds_text(stay, _when)}",
+                f"{xml_utc_time(stay.arrive_utc)} to {xml_utc_time(stay.leave_utc)}, {stay.point_count} points; "
+                f"{stay_bounds_text(stay, xml_utc_time)}",
                 stay.latitude,
                 stay.longitude,
                 "stay",
@@ -168,7 +166,7 @@ def write_kml(
             _point_placemark(
                 last_folder,
                 qualified_name("Last known position", entry.source.label, multiple_sources),
-                f"{_when(last.timestamp_utc)} "
+                f"{xml_utc_time(last.timestamp_utc)} "
                 f"{accuracy_text(last.accuracy_m, last.accuracy_known, 1)}",
                 last.latitude,
                 last.longitude,
@@ -184,7 +182,7 @@ def write_kml(
                 encounters_folder,
                 f"Encounter {encounter.identifier}: {labels.get(encounter.source_a, '')} + "
                 f"{labels.get(encounter.source_b, '')}",
-                f"{_when(encounter.start_utc)} to {_when(encounter.end_utc)}, "
+                f"{xml_utc_time(encounter.start_utc)} to {xml_utc_time(encounter.end_utc)}, "
                 f"{encounter.duration_minutes:.0f} min, closest {encounter.min_distance_m:.0f} m, "
                 f"{encounter_offsets_text(encounter)}, "
                 + encounter_class_text(

@@ -99,15 +99,10 @@
     if (seconds >= 1) { return "1 s"; }
     return seconds >= 0.001 ? "1 ms" : "1 µs";
   }
-  // Elapsed seconds between two records from their UTC texts, exact to the microsecond:
-  // Date.parse keeps milliseconds at best, so whole seconds and fractions are subtracted apart.
-  function utcParts(text) {
-    var match = /^(.*T\d\d:\d\d:\d\d)(\.\d+)?(.*)$/.exec(text);
-    return { whole: Date.parse(match[1] + match[3]) / 1000, fraction: match[2] ? Number("0" + match[2]) : 0 };
-  }
+  // Subtract integer microseconds before scaling: at exactly one clock tick,
+  // rounding noise must not turn an unbounded speed into a finite upper bound.
   function elapsedBetween(first, last) {
-    var a = utcParts(first.utc), b = utcParts(last.utc);
-    return (b.whole - a.whole) + (b.fraction - a.fraction);
+    return (G.utcMicroseconds(last.utc) - G.utcMicroseconds(first.utc)) / 1e6;
   }
   // The reported radius, and the uncertainty radius the bounds use: the reported one times
   // the factor to the confidence level of the analysis (payload asc, 1 when absent).

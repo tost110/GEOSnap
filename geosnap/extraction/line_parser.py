@@ -15,8 +15,8 @@ from geosnap.extraction.reader_support import checked_position, excerpt
 from geosnap.extraction.timestamp_text import recognise_timestamp
 
 COORDINATE_LINE = re.compile(
-    r"(?<![\w.])(?P<lat>[-+]?\d{1,3}\.\d+)\s*±\s*(?P<lat_acc>\d+(?:\.\d+)?)\s*meters?\s*\|\s*"
-    r"(?P<lon>[-+]?\d{1,3}\.\d+)\s*±\s*(?P<lon_acc>\d+(?:\.\d+)?)\s*meters?\s*\|\s*"
+    r"(?<![\w.+−-])(?P<lat>[-+−]?\d{1,3}\.\d+)\s*±\s*(?P<lat_acc>\d+(?:\.\d+)?)\s*meters?\s*\|\s*"
+    r"(?P<lon>[-+−]?\d{1,3}\.\d+)\s*±\s*(?P<lon_acc>\d+(?:\.\d+)?)\s*meters?\s*\|\s*"
     r"(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (?P<offset>[+-]\d{4}) (?P<tzname>[A-Z]{2,5})"
 )
 # Text left over once the records are taken out that still holds both marks of a record
@@ -38,9 +38,14 @@ def parse_line_records(line: str, line_number: int) -> list[GeoPoint | RejectedL
     leftover_parts: list[str] = []
     previous_end = 0
     for match in COORDINATE_LINE.finditer(line):
-        leftover_parts.append(line[previous_end : match.start()])
+        prefix = line[previous_end : match.start()]
+        leftover_parts.append(prefix)
         previous_end = match.end()
-        records.append(_record(match, line, line_number))
+        if match["lat"][0] not in "-−+" and prefix.rstrip().endswith(("-", "−", "+")):
+            # A detached sign may belong to the latitude. Never silently drop it.
+            records.append(RejectedLine(line_number, "detached latitude sign", line))
+        else:
+            records.append(_record(match, line, line_number))
     leftover_parts.append(line[previous_end:])
     leftover = " ".join(leftover_parts)
     if all(mark in leftover for mark in NEAR_MISS_MARKS):
@@ -55,8 +60,8 @@ def parse_line(line: str, line_number: int) -> GeoPoint | RejectedLine | None:
 
 
 def _record(match: re.Match[str], line: str, line_number: int) -> GeoPoint | RejectedLine:
-    latitude = float(match["lat"])
-    longitude = float(match["lon"])
+    latitude = float(match["lat"].replace("−", "-"))
+    longitude = float(match["lon"].replace("−", "-"))
     latitude_accuracy_m = float(match["lat_acc"])
     longitude_accuracy_m = float(match["lon_acc"])
     # The regex only admits digits, but a few hundred of them overflow float() to infinity.

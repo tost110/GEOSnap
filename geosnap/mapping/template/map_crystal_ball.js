@@ -53,7 +53,7 @@
   function utcSecondsOf(local) {
     var earlier = G.localToUtcSeconds(local, false);
     var later = G.localToUtcSeconds(local, true);
-    return earlier <= Date.parse(analysis.last.utc) / 1000 && later > earlier ? later : earlier;
+    return earlier <= G.utcSeconds(analysis.last.utc) && later > earlier ? later : earlier;
   }
   function localNow() { return G.utcToLocal(Date.now() / 1000).local.slice(0, 16); }
 
@@ -1075,7 +1075,7 @@
       toleranceMinutes + " min, or else their latest earlier one. Distance and bearing are from the last position.", "crystal-note"));
     box.appendChild(scrollingTable(table(["Source", "Own last report", "Report near that time", "Distance", "Bearing"], others.map(function (source) {
       var otherAnalysis = G.sourceAnalysis(source.id);
-      var lastSeconds = Date.parse(last.utc) / 1000;
+      var lastSeconds = G.utcSeconds(last.utc);
       var nearest = nearestReport(source.id, lastSeconds, toleranceMinutes * 60);
       var earlier = nearest ? null : latestReportBefore(source.id, lastSeconds);
       var shown = nearest || earlier;
@@ -1197,7 +1197,7 @@
         lat: last.lat, lon: last.lon,
         accuracy_m: isAccuracyReported() ? last.accuracy_m : null,
         uncertainty_m: isAccuracyReported() ? roundTo(last.accuracy_m * accuracyScale, 1) : null,
-        time: recordTime(Date.parse(last.utc) / 1000),
+        time: recordTime(G.utcSeconds(last.utc)),
         place: estimate.lastPlace ? clip(lastPlaceText(estimate)) : null
       },
       rings: estimate.radii ? {

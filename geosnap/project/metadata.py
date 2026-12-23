@@ -8,7 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import mkstemp
+from typing import TextIO
 
 
 def sha256_of_file(path: Path, chunk_bytes: int = 1_048_576) -> str:
@@ -19,7 +24,22 @@ def sha256_of_file(path: Path, chunk_bytes: int = 1_048_576) -> str:
     return digest.hexdigest()
 
 
+@contextmanager
+def atomic_text_output(path: Path) -> Iterator[TextIO]:
+    """Stream large outputs without leaving a partial file if encoding or writing fails."""
+    descriptor, name = mkstemp(dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            yield stream
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 def write_metadata(path: Path, document: dict[str, object]) -> None:
-    """Persist the run record as human-readable, key-sorted, strictly valid JSON."""
-    serialized = json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
-    path.write_text(serialized + "\n", encoding="utf-8")
+    """Persist strictly valid JSON without materialising a second copy of the analysis."""
+    with atomic_text_output(path) as output:
+        json.dump(document, output, indent=2, sort_keys=True, ensure_ascii=False, allow_nan=False)
+        output.write("\n")

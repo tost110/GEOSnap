@@ -187,6 +187,11 @@ class ProjectsScreen(ContentScreen[None]):
             logger.warning(
                 "Verification: %d deviation(s) in %s", report.deviation_count, report.project_dir
             )
+        elif not report.sources_fully_checked:
+            logger.warning(
+                "Verification: project files match, source verification incomplete, manifest "
+                "sha256=%s", report.manifest_sha256
+            )
         else:
             logger.info(
                 "Verification: everything matches, manifest sha256=%s", report.manifest_sha256
@@ -225,6 +230,8 @@ class ProjectsScreen(ContentScreen[None]):
             verification_note = (
                 f"Verification found {deviations} deviation(s). The map is served as it is. "
             )
+        elif not self.opened_report.sources_fully_checked:
+            verification_note = "Project files match. Source verification incomplete. "
         served_text = serve_and_open_map(
             self.map_servers,
             map_html_path,

@@ -88,7 +88,7 @@
   function twoDigits(text, index) { return (text.charCodeAt(index) - 48) * 10 + text.charCodeAt(index + 1) - 48; }
   function utcSeconds(isoText) {
     var tail = isoText.slice(19);
-    if (isoText.charAt(10) !== "T" || (tail !== "" && tail !== "Z" && tail !== "+00:00")) { return Date.parse(isoText) / 1000; }
+    if (isoText.charAt(10) !== "T" || (tail !== "" && tail !== "Z" && tail !== "+00:00")) { return G.utcSeconds(isoText); }
     var dateKey = isoText.slice(0, 10);
     var base = dayBaseSeconds[dateKey];
     if (base === undefined) {

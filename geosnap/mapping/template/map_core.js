@@ -35,9 +35,29 @@
     }
   });
 
+  // Microseconds since the epoch. Date.parse keeps only milliseconds, while the readers
+  // keep microseconds: parsed with it, two visits 1 us apart would touch and the map would
+  // claim a simultaneous visit that the report denies. Microsecond counts of present-day
+  // dates stay below 2^53, so they are exact integers here.
+  var FRACTION_OF_A_SECOND = /\.(\d+)/;
+  function utcMicroseconds(iso) {
+    var fraction = FRACTION_OF_A_SECOND.exec(iso);
+    if (fraction === null) { return Date.parse(iso) * 1000; }
+    var whole = iso.slice(0, fraction.index) + iso.slice(fraction.index + fraction[0].length);
+    // Six digits exactly: ".5" is 500000 us, a longer fraction than the readers keep is cut.
+    return Date.parse(whole) * 1000 + Number((fraction[1] + "000000").slice(0, 6));
+  }
+  function utcSeconds(iso) { return utcMicroseconds(iso) / 1e6; }
+
+  // Recover the payload's fraction for exports, including dates just before the epoch.
+  function secondFraction(seconds) {
+    var micros = Math.round((seconds - Math.floor(seconds)) * 1e6);
+    return micros ? "." + String(micros).padStart(6, "0") : "";
+  }
+
   // Points of all sources in one chronological order (ties: source order), so every per-source
   // list taken from it is chronological too. Order, comparison and durations use UTC seconds.
-  payload.points.forEach(function (point) { point.utcSeconds = Date.parse(point.utc) / 1000; });
+  payload.points.forEach(function (point) { point.utcSeconds = utcSeconds(point.utc); });
   var allPoints = payload.points.slice().sort(function (a, b) {
     return a.utcSeconds - b.utcSeconds || a.s - b.s;
   });
@@ -60,6 +80,9 @@
     usesTiles: false,
     baseMapKey: "none",
     allPoints: allPoints,
+    utcMicroseconds: utcMicroseconds,
+    utcSeconds: utcSeconds,
+    secondFraction: secondFraction,
     sources: sources,
     sourceById: sourceById,
     lastVisibleBySource: {},
@@ -1081,7 +1104,7 @@
     return GEOSNAP.allPoints.filter(function (point) {
       if (!sourceVisible[point.s]) { return false; }
       if (point.utcSeconds < filters.fromSeconds || point.utcSeconds > filters.toSeconds) { return false; }
-      if (filters.maxAccuracy !== null && point.radius > filters.maxAccuracy) { return false; }
+      if (filters.maxAccuracy !== null && point.acc_known !== false && point.radius > filters.maxAccuracy) { return false; }
       if (filters.cursorSeconds !== null && point.utcSeconds > filters.cursorSeconds) { return false; }
       return true;
     });
@@ -1110,6 +1133,31 @@
     return lower.concat(upper).map(function (p) { return [p[1], p[0]]; });
   }
 
+  // The layer can be hidden during playback. Keep filtering for the timeline, bounds
+  // and exports, but only allocate Leaflet markers when they can be seen.
+  GEOSNAP.deferredRender(pointLayer, function (visible, latLngs) {
+    var firstSeconds = visible.length ? visible[0].utcSeconds : 0;
+    var spanSeconds = GEOSNAP.colourByTime && visible.length > 1 ? visible[visible.length - 1].utcSeconds - firstSeconds : 0;
+    var indexInSource = {};
+    visible.forEach(function (point, pointIndex) {
+      var fraction = spanSeconds > 0 ? (point.utcSeconds - firstSeconds) / spanSeconds : null;
+      var colours = GEOSNAP.pointColour(point, fraction);
+      // The index within the point's own source: neighbours never cross sources.
+      var index = indexInSource[point.s] = indexInSource[point.s] === undefined ? 0 : indexInSource[point.s] + 1;
+      var marker = L.circleMarker(latLngs[pointIndex], { radius: 5, color: colours.stroke, fillColor: colours.fill, fillOpacity: 0.85, weight: GEOSNAP.colourByTime ? 2 : 1, bubblingMouseEvents: false })
+        .bindRowsTooltip(function () { return GEOSNAP.tooltipElement(point); })
+        .addTo(pointLayer);
+      marker.on("click", function () { map.fire("geosnap:pointclick", { point: point, index: index }); });
+    });
+    // Records without a timestamp: a hollow ring in the source colour, no time fill.
+    GEOSNAP.lastVisibleUndated.forEach(function (record) {
+      var ring = L.circleMarker([record.lat, record.lon], { radius: 6, color: GEOSNAP.sourceColour(record.s), fillOpacity: 0, weight: 2, bubblingMouseEvents: false })
+        .bindRowsTooltip(function () { return GEOSNAP.undatedTooltipElement(record); })
+        .addTo(pointLayer);
+      ring.on("click", function () { map.fire("geosnap:undatedclick", { record: record }); });
+    });
+  });
+
   GEOSNAP.render = function () {
     var visible = GEOSNAP.filteredPoints();
     GEOSNAP.lastVisible = visible;
@@ -1118,34 +1166,12 @@
     circleLayer.clearLayers();
     routeLayer.clearLayers();
     hullLayer.clearLayers();
-    var latLngs = [];
-    var firstSeconds = visible.length ? visible[0].utcSeconds : 0;
-    var spanSeconds = GEOSNAP.colourByTime && visible.length > 1 ? visible[visible.length - 1].utcSeconds - firstSeconds : 0;
-    var indexInSource = {};
-    visible.forEach(function (point) {
-      var position = [point.lat, point.lon];
-      var fraction = spanSeconds > 0 ? (point.utcSeconds - firstSeconds) / spanSeconds : null;
-      var colours = GEOSNAP.pointColour(point, fraction);
-      // The index within the point's own source: neighbours never cross sources.
-      var index = indexInSource[point.s] = indexInSource[point.s] === undefined ? 0 : indexInSource[point.s] + 1;
-      latLngs.push(position);
-      var marker = L.circleMarker(position, { radius: 5, color: colours.stroke, fillColor: colours.fill, fillOpacity: 0.85, weight: GEOSNAP.colourByTime ? 2 : 1, bubblingMouseEvents: false })
-        .bindRowsTooltip(function () { return GEOSNAP.tooltipElement(point); })
-        .addTo(pointLayer);
-      marker.on("click", function () { map.fire("geosnap:pointclick", { point: point, index: index }); });
-    });
-    // Records without a timestamp: a hollow ring in the source colour, no time fill.
+    var latLngs = visible.map(positionOf);
     var undated = GEOSNAP.filteredUndatedPoints();
     GEOSNAP.lastVisibleUndated = undated;
-    undated.forEach(function (record) {
-      var ring = L.circleMarker([record.lat, record.lon], { radius: 6, color: GEOSNAP.sourceColour(record.s), fillOpacity: 0, weight: 2, bubblingMouseEvents: false })
-        .bindRowsTooltip(function () { return GEOSNAP.undatedTooltipElement(record); })
-        .addTo(pointLayer);
-      ring.on("click", function () { map.fire("geosnap:undatedclick", { record: record }); });
-    });
     // The positions the map must have in view: the records without a timestamp are drawn,
     // so they belong in the bounds even when no dated record is shown.
-    GEOSNAP.lastVisiblePositions = latLngs.concat(undated.map(function (record) { return [record.lat, record.lon]; }));
+    GEOSNAP.lastVisiblePositions = latLngs.concat(undated.map(positionOf));
     var status = visible.length + " of " + shownTotalText() + " shown";
     if (undated.length) {
       status += " \u00b7 " + undated.length + (undated.length === 1 ? " record" : " records") + " without timestamp";
@@ -1197,8 +1223,8 @@
   });
   function trackOf(points) { return points.map(function (point) { return [point.lat, point.lon]; }); }
   // One route per source: devices of different people never form one track.
-  GEOSNAP.deferredRender(routeLayer, function (visible) {
-    var groups = GEOSNAP.groupBySource(visible);
+  GEOSNAP.deferredRender(routeLayer, function () {
+    var groups = GEOSNAP.lastVisibleBySource;
     GEOSNAP.visibleSources().forEach(function (source) {
       var track = trackOf(groups[source.id] || []);
       if (track.length < 2) { return; }
@@ -1214,8 +1240,8 @@
   GEOSNAP.deferredRender(heatLayer, function (visible, latLngs) {
     heatLayer.setLatLngs(latLngs.map(function (pair) { return [pair[0], pair[1], 1]; }));
   });
-  GEOSNAP.deferredRender(hullLayer, function (visible) {
-    var groups = GEOSNAP.groupBySource(visible);
+  GEOSNAP.deferredRender(hullLayer, function () {
+    var groups = GEOSNAP.lastVisibleBySource;
     GEOSNAP.visibleSources().forEach(function (source) {
       var hull = convexHull(trackOf(groups[source.id] || []));
       if (hull.length >= 3) {
