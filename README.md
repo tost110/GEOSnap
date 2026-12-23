@@ -104,13 +104,15 @@ GEOSnap is developed and tested on Windows 11 and Linux. From source it should r
 
 1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/) on Windows.
 2. Clone the repository or extract the entire ZIP.
-3. Double-click **[build_exe.bat](build_exe.bat)** in the project folder. Open the new version folder under `dist`, for example **`dist\GEOSnap_v0.15.1\`**. It contains `GEOSnap_v0.15.1.exe` and empty `input` and `output` folders.
+3. Double-click **[build_exe.bat](build_exe.bat)** in the project folder. Open the new version folder under `dist`, for example **`dist\GEOSnap_v0.15.2\`**. It contains `GEOSnap_v0.15.2.exe` and empty `input` and `output` folders.
 
 The batch file creates a private Python environment in `build\venv` and reuses it on later builds. The first build needs access to a Python package source. It installs missing dependencies, checks the configuration and builds a single console executable using `GEOSnap.spec`.
 
-**Automatic versioning.** Each changed project snapshot gets the next patch number on a successful Windows build. For example, `0.15.1` becomes `0.15.2`. Multiple edits before one build count once. The EXE, Windows file properties, reports and `--version` all use that number. The build checks the new EXE before publishing the folder. Earlier releases, including any older standalone EXEs, stay in place.
+**Automatic versioning.** Each changed project snapshot gets the next patch number on a successful Windows build. For example, `0.15.2` becomes `0.15.3`. Multiple edits before one build count once. The EXE, Windows file properties, reports and `--version` all use that number. The build checks the new EXE before publishing the folder. Earlier releases, including any older standalone EXEs, stay in place.
 
-The check compares file names and contents for the application, resources, build scripts, configuration, tests and documentation. Timestamps, caches, case files and build outputs do not count as project edits. If the project and the last EXE are unchanged, the build reuses that EXE.
+The check compares file names and contents for the application, resources, build scripts, configuration, tests and documentation. Timestamps, Windows metadata such as `Thumbs.db` and `desktop.ini`, caches, case files and build outputs do not count as project edits. If the project and the last EXE are unchanged, the build reuses that EXE.
+
+Before publishing, GEOSnap checks the files used to build the EXE again. If one changed, it lists the affected paths and discards the temporary build. `build_exe.bat` retries once with the updated files. If the files change again, let edits or sync finish before restarting the batch file. Changes to tests, screenshots and documentation during packaging count on the next run.
 
 Numbering is local to `dist`. Keep `dist\.geosnap-build.json` with the release folders. It records the last folder name and the project and EXE checksums. If the record is missing or the EXE has changed, a new build takes the next available version. A fresh `dist` starts at the source version in [geosnap/__init__.py](geosnap/__init__.py). A higher source version takes precedence. The build works without Git and leaves the source files untouched.
 

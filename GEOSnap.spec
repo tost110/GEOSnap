@@ -12,7 +12,7 @@ from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_sub
 # The batch build runs Python in isolated mode, without the project on sys.path.
 sys.path.insert(0, SPECPATH)
 from geosnap import APP_NAME
-from geosnap.windows_build import build_windows, version_info
+from geosnap.windows_build import ProjectChangedError, build_windows, map_resources, version_info
 
 
 def package(folder, version):
@@ -21,9 +21,11 @@ def package(folder, version):
     CONF["distpath"] = str(folder)
     textual_datas, textual_binaries, textual_hidden_imports = collect_all("textual")
 
-    bundled_resources = [
-        ("geosnap/mapping/template", "geosnap/mapping/template"),
-        ("geosnap/mapping/vendor", "geosnap/mapping/vendor"),
+    resources = map_resources(Path(SPECPATH))
+    for resource in ("map.html", "leaflet.js"):
+        if not any(Path(path).name == resource for path, _ in resources):
+            raise SystemExit(f"FEHLER: Kartendatei {resource} fehlt.")
+    bundled_resources = resources + [
         ("geosnap/tui/styles.tcss", "geosnap/tui"),
         ("config.toml", "."),
     ]
@@ -68,6 +70,10 @@ def package(folder, version):
 if sys.platform == "win32":
     try:
         build_windows(Path(SPECPATH), Path(DISTPATH), package)
+    except ProjectChangedError as error:
+        # Only this condition is eligible for the batch file's single retry.
+        print(error, file=sys.stderr, flush=True)
+        raise SystemExit(75) from None
     finally:
         CONF["distpath"] = DISTPATH
 else:

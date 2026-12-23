@@ -1,6 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 set "status=1"
+set "retried=0"
 pushd "%~dp0" || (
     echo FEHLER: Der GEOSnap-Ordner konnte nicht geoeffnet werden.
     goto finish
@@ -58,7 +59,17 @@ if not "%errorlevel%"=="0" (
 
 echo [3/4] Projektstand und Versionsnummer pruefen
 "%builder%" -I -m PyInstaller --clean --noconfirm --log-level WARN GEOSnap.spec
-if not "%errorlevel%"=="0" (
+set "build_status=%errorlevel%"
+if "%build_status%"=="75" if "%retried%"=="0" (
+    set "retried=1"
+    echo Ein neuer Versuch mit den aktualisierten Dateien ...
+    goto packages
+)
+if "%build_status%"=="75" (
+    echo FEHLER: Dateien wurden erneut geaendert. Bitte die oben genannten Dateien pruefen.
+    goto cleanup
+)
+if not "%build_status%"=="0" (
     echo FEHLER: Erstellung oder Starttest fehlgeschlagen. Siehe Meldung oben.
     goto cleanup
 )

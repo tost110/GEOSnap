@@ -9,12 +9,12 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from geosnap import APP_NAME
-from geosnap.windows_build import STATE, build_windows
+from geosnap.windows_build import STATE, ProjectChangedError, build_windows, map_resources, project_hash
 
 
 class WindowsBuildTests(unittest.TestCase):
     def setUp(self):
-        work = TemporaryDirectory(prefix="GEOSnap build ! ")
+        work = TemporaryDirectory(prefix="#github GEOSnap build ! ")
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         self.dist = self.root / "dist"
@@ -76,10 +76,11 @@ class WindowsBuildTests(unittest.TestCase):
         self.build()
         asset.unlink()
         self.build()
-        for name in ("config.toml", "README.md", "requirements.txt", "build_exe.bat", "GEOSnap.spec"):
+        for name in ("config.toml", "README.md", "requirements.txt", "build_exe.bat", "GEOSnap.spec",
+                     "NEW.md", "Windows-Map-Test.cmd"):
             (self.root / name).write_bytes(b"changed")
             self.build()
-        self.assertEqual(self.built, [f"0.15.{n}" for n in range(1, 10)])
+        self.assertEqual(self.built, [f"0.15.{n}" for n in range(1, 12)])
 
     def test_legacy_exes_and_version_folders_are_reserved_numerically(self):
         (self.dist / "GEOSnap_v0.15.9").mkdir(parents=True)
@@ -126,10 +127,68 @@ class WindowsBuildTests(unittest.TestCase):
             self.package(folder, version)
             self.source.write_bytes(b"changed during build")
 
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(ProjectChangedError, "geosnap/entry.py"):
             build_windows(self.root, self.dist, changed)
         self.assertEqual(list(self.dist.iterdir()), [])
         self.assertEqual(self.build().stem, "GEOSnap_v0.15.1")
+
+    def test_windows_metadata_and_temporary_files_cannot_break_or_renumber_a_build(self):
+        template = self.root / "geosnap/mapping/template"
+        template.mkdir(parents=True)
+        (template / "map.html").write_bytes(b"map")
+        before = project_hash(self.root)
+
+        def noisy_build(folder, version):
+            self.package(folder, version)
+            for name in (
+                "assets/desktop.ini", "screenshots/Thumbs.db", "geosnap/analysis/tmp.cache",
+                "geosnap/mapping/template/map_core.js.tmp", "geosnap/mapping/template/.temp.js",
+                "geosnap/mapping/vendor/Thumbs.db", "geosnap/tui/__pycache__/style.pyc",
+                "build/GEOSnap/_build_version.txt", "build/GEOSnap/xref-GEOSnap.html",
+                "geosnap/.cache/transient.py", "geosnap/~editor.py", "tests/output/generated.py",
+                "~README.md", ".edit.py", "geosnap/~editing/draft.py",
+            ):
+                path = self.root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"noise")
+
+        first = build_windows(self.root, self.dist, noisy_build)
+        self.assertEqual(project_hash(self.root), before)
+        self.assertEqual(map_resources(self.root), [(str(template / "map.html"), "geosnap/mapping/template")])
+        self.assertEqual(self.build(), first)
+        self.assertEqual(self.built, ["0.15.1"])
+
+    def test_map_changes_report_the_added_and_deleted_file_and_protect_last_release(self):
+        folder = self.root / "geosnap/mapping/template"
+        folder.mkdir(parents=True)
+        old = folder / "map_old.js"
+        old.write_bytes(b"map")
+        first = self.build()
+        state = (self.dist / STATE).read_bytes()
+        self.source.write_bytes(b"new")
+
+        def changed(folder, version):
+            self.package(folder, version)
+            old.rename(old.with_name("map_new.js"))
+
+        with self.assertRaises(ProjectChangedError) as caught:
+            build_windows(self.root, self.dist, changed)
+        self.assertIn("geosnap/mapping/template/map_old.js", str(caught.exception))
+        self.assertIn("geosnap/mapping/template/map_new.js", str(caught.exception))
+        self.assertNotIn(str(self.root), str(caught.exception))
+        self.assertEqual(first.read_bytes(), b"first")
+        self.assertEqual((self.dist / STATE).read_bytes(), state)
+        self.assertEqual(self.build().stem, "GEOSnap_v0.15.2")
+
+    def test_documentation_change_is_counted_next_time_without_invalidating_the_exe(self):
+        def editing(folder, version):
+            self.package(folder, version)
+            (self.root / "README.md").write_bytes(b"documentation updated")
+
+        first = build_windows(self.root, self.dist, editing)
+        self.assertEqual(first.stem, "GEOSnap_v0.15.1")
+        self.assertEqual(self.build().stem, "GEOSnap_v0.15.2")
+        self.assertEqual(self.build().stem, "GEOSnap_v0.15.2")
 
     def test_another_build_finishing_first_cannot_be_overwritten(self):
         target = self.dist / "GEOSnap_v0.15.1"
