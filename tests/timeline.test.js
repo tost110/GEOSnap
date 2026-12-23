@@ -91,6 +91,15 @@ test("the guide follows the last move per frame, the readout waits once and stay
   assert.equal(t.timers.size, 0);
 });
 
+test("a wrapped timeline header and source picker remain below the readout", () => {
+  const t = timeline();
+  t.plot.getBoundingClientRect = () => ({ left: 0, top: 540, width: 800, right: 800 });
+  t.move(500);
+  t.frame();
+  t.expire();
+  assert.equal(t.tip.style.bottom, "126px");
+});
+
 test("cancelled frames and timers cannot reopen a readout", () => {
   for (const cancel of [
     t => t.plot.emit("mouseleave"), t => t.plot.emit("pointerdown"), t => t.move(300, 1),

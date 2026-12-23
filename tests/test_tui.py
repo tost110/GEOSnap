@@ -8,6 +8,7 @@ from textual.widgets import Input, ListView
 
 from geosnap.settings import OnlineSettings, Settings, TimezoneSettings
 from geosnap.tui.app import GeoSnapApp
+from geosnap.tui.screens.case_places import CasePlacesScreen
 from geosnap.tui.screens.project_setup import ProjectSetupScreen
 from geosnap.tui.widgets import ChoiceList, ContentArea
 
@@ -23,6 +24,52 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
             online=OnlineSettings(enabled=False), timezone=TimezoneSettings("Europe/Berlin")
         )
         self.app = GeoSnapApp(settings, root)
+
+    def assert_control_visible(self, control, body):
+        self.assertIn(control.region, body.scrollable_content_region)
+        # A docked footer can cover a field even if the body contains it.
+        x, y = control.region.center
+        hit, _ = self.app.screen.get_widget_at(int(x), int(y))
+        self.assertIn(control, hit.ancestors_with_self)
+
+    async def test_project_and_place_fields_stay_above_the_feedback(self):
+        (self.inputs / "track.kml").write_text("<kml/>", encoding="utf-8")
+        async with self.app.run_test(size=(60, 20)) as pilot:
+            await pilot.press("enter")
+            setup = self.app.screen
+            body = setup.query_one("#content")
+            name = setup.query_one("#project-name")
+            name.value = "x" * 1200
+            await pilot.pause()
+            self.assert_control_visible(name, body)
+            self.assertGreater(setup.query_one("#name-feedback-area").max_scroll_y, 0)
+            name.value = ""
+            await pilot.pause()
+            switch = setup.query_one("#remove-duplicates")
+            switch.scroll_visible(animate=False)
+            await pilot.pause()
+            self.assert_control_visible(switch, body)
+            await pilot.click(switch, offset=(switch.region.width // 2, 1))
+            self.assertTrue(switch.value)
+            for width, height in ((60, 20), (80, 24)):
+                await pilot.resize_terminal(width, height)
+                button = setup.query_one("#case-places-button")
+                button.focus()
+                await pilot.wait_for_scheduled_animations()
+                self.assert_control_visible(button, body)
+                await pilot.press("enter")
+                dialog = self.app.screen
+                self.assertIsInstance(dialog, CasePlacesScreen)
+                fields = dialog.query_one("#case-places-body")
+                self.assertGreater(fields.max_scroll_y, 0)
+                for index, field in enumerate(dialog.query(".case-place-input")):
+                    if index:
+                        await pilot.press("tab")
+                    await pilot.wait_for_scheduled_animations()
+                    self.assertIs(self.app.focused, field)
+                    self.assert_control_visible(field, fields)
+                await pilot.press("escape")
+                self.assertIs(self.app.screen, setup)
 
     async def test_hover_is_passive_and_clicking_marks_does_not_open_files(self):
         for name in ("a.kml", "b.kml", "c.kml"):

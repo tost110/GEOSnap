@@ -147,7 +147,7 @@ input:disabled, select:disabled { color: var(--muted); background: var(--panel);
 .case-place-popup .case-place-key { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--surface); box-shadow: 0 0 0 1px var(--line); }
 .case-place-popup .case-place-note { margin: 3px 0; color: var(--muted); }
 .case-place-popup .context-actions { margin-top: 8px; }
-.last-label { background: #c01818; color: #fff; border-radius: 3px; font-size: 11px; padding: 1px 5px; white-space: nowrap; font-weight: 600; }
+.last-label { background: #c01818; color: #fff; border-radius: 3px; font-size: 11px; padding: 2px 6px; white-space: pre; font-weight: 600; width: max-content; max-width: min(185px, 42vw); overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
 /* Place badge: group colour behind the category emoji; live results dashed, far centres faded. */
 .place-marker { box-sizing: border-box; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 3px rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1; font-family: "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif; }
 .place-marker.live { border-style: dashed; }
@@ -448,6 +448,7 @@ input:disabled, select:disabled { color: var(--muted); background: var(--panel);
 .timeline-tooltip .tl-tip-key { flex: 0 0 12px; height: 2px; align-self: center; }
 .timeline-tooltip .tl-tip-value { font-weight: 600; }
 .timeline-tooltip .tl-tip-source { color: var(--muted); }
+.timeline-tooltip .tl-tip-row > .tl-tip-source { flex: 0 0 auto; max-width: 32%; }
 @media print {
   #toolbar, #neighbour-info, #places-window, #sources-window, #matrix-window, #help-window, #crystal-window, .leaflet-control-zoom, .leaflet-control-layers, .leaflet-control-scale, .leaflet-control-attribution { display: none !important; }
   #print-header { display: block; font-size: 12px; padding: 6px 0; border-bottom: 1px solid #000; margin-bottom: 6px; white-space: pre-line; }
@@ -467,6 +468,15 @@ input:disabled, select:disabled { color: var(--muted); background: var(--panel);
   #timeline-export-csv, .timeline-tooltip, #control-tip, #map-tip, #speed-window { display: none !important; }
 }
 
+/* Keep the transport controls on one line on common laptop screens. */
+@media screen and (max-width: 1440px) {
+  .toolbar-group { padding: 0 8px; gap: 4px 6px; }
+  #time-cursor { width: 130px; }
+  #toolbar, .toolbar-row { row-gap: 4px; }
+  #timeline { min-height: min-content; }
+  .timeline-key { order: 1; margin-left: 0; gap: 2px 10px; }
+  #timeline-export-csv { margin-left: auto; }
+}
 /* Phone width. The briefing moves below the map instead of squeezing it, and the
    windows anchored at the left edge use the full width; nothing is hidden, nothing is wider
    than the page. */

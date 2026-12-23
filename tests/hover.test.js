@@ -90,6 +90,7 @@ function setup() {
   document.documentElement = new Element("html");
   document.body = document.appendChild(new Element("body"));
   document.createElement = tag => new Element(tag);
+  document.querySelectorAll = () => [];
   const frame = document.body.appendChild(new Element("div"));
   const toggle = document.body.appendChild(new Element("input"));
   const cursor = new Element("span");
@@ -98,7 +99,7 @@ function setup() {
   const G = {};
   const cancel = id => timers.delete(id);
   const ctx = vm.createContext(Object.assign(window, {
-    window, document, Element, devicePixelRatio: 1, GEOSNAP: G, navigator: { userAgent: "Node", platform: "Linux" },
+    window, document, Element, devicePixelRatio: 1, innerWidth: 800, innerHeight: 600, GEOSNAP: G, navigator: { userAgent: "Node", platform: "Linux" },
     getComputedStyle: () => ({ position: "relative" }), setTimeout: schedule, clearTimeout: cancel,
     requestAnimationFrame: fn => schedule(fn, 16), cancelAnimationFrame: cancel
   }));
@@ -154,6 +155,56 @@ test("hover waits for a pause, keeps a scrollable card reachable and closes on E
   assert.equal(tip.hidden, false);
   document.emit("keydown", { key: "Escape" });
   assert.ok(tip.hidden);
+});
+
+test("the initial layout folds only a visible panel covering a record", () => {
+  const { ctx, run, first, frame, G, document } = setup();
+  run("function clearInitialView", "GEOSNAP.start =");
+  frame.getBoundingClientRect = () => ({ left: 30, top: 100 });
+  const sources = { getBoundingClientRect: () => ({ left: 70, top: 120, right: 434, bottom: 470, width: 364, height: 350 }) };
+  const layers = { getBoundingClientRect: () => ({ left: 600, top: 120, right: 820, bottom: 480, width: 220, height: 360 }) };
+  const folded = [];
+  document.getElementById = id => id === "sources-window" ? sources : null;
+  G.layersControl = { getContainer: () => layers };
+  G.setWindowCollapsed = (node, state) => folded.push([node, state]);
+  ctx.clearInitialView([]);
+  ctx.clearInitialView([first.getLatLng()]);
+  sources.hidden = true;
+  ctx.clearInitialView([first.getLatLng()]);
+  assert.deepEqual(folded, [[sources, true]]);
+});
+
+test("the card prefers the outside of the track but gives way to an open panel", () => {
+  const { tip, document, move } = setup();
+  tip.offsetWidth = 300;
+  move(440, 400);
+  assert.equal(tip.style.left, "452px");
+  move(460, 400);
+  document.querySelectorAll = () => [{ getBoundingClientRect: () => ({
+    left: 570, right: 800, top: 100, bottom: 500, height: 400, width: 230
+  }) }];
+  move(440, 400);
+  assert.equal(tip.style.left, "128px");
+});
+
+test("coordinates and time precede a long original record in both types of card", () => {
+  const { ctx, run, G } = setup();
+  ctx.payload = {};
+  ctx.sourceById = { 1: {} };
+  run("// The original record is cut", "GEOSNAP.filteredUndatedPoints =");
+  Object.assign(G, {
+    sourceLabel: () => "West", recordNounTitle: () => "GPX point", localText: String, rowsElement: rows => rows
+  });
+  const point = { s: 1, n: 1, lat: 51, lon: 8, acc_known: false, line: "A".repeat(1500), dup: 1 };
+  for (const [rows, time] of [[G.tooltipElement({ ...point, local: "09:05", zone: "UTC", utc: "09:05" }), "Local"],
+    [G.undatedTooltipElement(point), "Timestamp"]]) {
+    const keys = rows.map(row => row[0]);
+    const index = keys.indexOf("Original");
+    for (const key of ["Latitude", "Longitude", time]) {
+      assert.ok(keys.indexOf(key) >= 0 && keys.indexOf(key) < index);
+    }
+    assert.match(rows[index][1], /1500 characters in total/);
+  }
 });
 
 test("the last move within Leaflet's 32 ms throttle window decides which record appears", () => {

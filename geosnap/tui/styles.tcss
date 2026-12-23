@@ -37,8 +37,9 @@ StatusHeader {
 #confirm-dialog > Label,
 #csv-mapping-body > Label,
 #csv-mapping-body > Static,
-#case-places-dialog > Label,
-#case-places-dialog > Static,
+#case-places-body > Label,
+#case-places-body > Static,
+#name-feedback,
 #csv-check,
 #case-places-feedback,
 .source-file,
@@ -123,8 +124,13 @@ Select > SelectOverlay, FilteredChoiceField > ChoiceList {
 
 /* Project setup */
 
+#name-feedback-area {
+    height: auto;
+    max-height: 4;
+}
+
 #name-feedback {
-    dock: bottom;
+    padding: 0 2;
     min-height: 1;
     background: $background;
     color: $warning;
@@ -165,6 +171,11 @@ Select > SelectOverlay, FilteredChoiceField > ChoiceList {
 
 .-narrow .case-label {
     width: 16;
+}
+
+.-narrow #duplicates-row Label {
+    width: 1fr;
+    text-wrap: wrap;
 }
 
 .case-input {
@@ -313,9 +324,8 @@ ConfirmCancelScreen, CsvMappingScreen, CasePlacesScreen, WindowTooSmallScreen {
     background: $surface;
 }
 
-/* The Columns dialog keeps its footer as a sibling after the body (Tab order); the body
-   takes the height the footer leaves. */
-#csv-mapping-body {
+/* The scrolling body takes the height left by the feedback and buttons. */
+#csv-mapping-body, #case-places-body {
     height: 1fr;
 }
 
@@ -333,7 +343,8 @@ ConfirmCancelScreen, CsvMappingScreen, CasePlacesScreen, WindowTooSmallScreen {
 }
 
 #case-places-table {
-    height: 6;
+    height: auto;
+    max-height: 6;
 }
 
 #csv-preview-detail, #case-places-detail, #csv-reasons, .csv-role-note {
@@ -393,10 +404,6 @@ ConfirmCancelScreen, CsvMappingScreen, CasePlacesScreen, WindowTooSmallScreen {
 
 #case-places-file {
     width: 1fr;
-}
-
-#case-places-footer {
-    dock: bottom;
 }
 
 #csv-mapping-footer, #case-places-footer {

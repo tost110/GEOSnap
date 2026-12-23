@@ -469,7 +469,9 @@ The map is one HTML file, `map_<stamp>.html`, built around a Leaflet map with a 
 
 The time filter and the accuracy slider change only what you see. Stays, gaps, encounters and the last known position were computed when the project was generated and do not follow the filter.
 
-**Hover tips.** Pause over a point for about a third of a second. The card stays beside the point so you can move onto it to copy text or scroll without zooming the map. Press **Esc** to dismiss it. The timeline shows a guide immediately and keeps its readout above the plot as you move along it.
+**First view.** If the Sources or Layers window would cover a record when the map opens, it folds to its title bar. Click the arrow to expand it. Zooming, changing the filters or resizing the page preserves your choice.
+
+**Hover tips.** Pause over a point for about a third of a second. Its coordinates and time information come before the original record. The card stays beside the point so you can move onto it to copy text or scroll without zooming the map. Press **Esc** to dismiss it. The timeline shows a guide immediately and keeps its readout above the source selector and key as you move along it.
 
 For a quieter view, clear **View → Hover tips**. This switches off automatic mouse hints on the map, timeline, controls and direction chart for this page. You can still focus controls with **Tab**. With hints off or on a touchscreen, click or tap a record to open its details. If a surroundings check is available, the same window offers that action. While **Speed** is active, point clicks select records for measurement.
 
