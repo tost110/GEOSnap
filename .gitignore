@@ -12,4 +12,3 @@ __pycache__/
 
 # PyInstaller build output
 build/
-dist/
