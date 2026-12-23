@@ -4,11 +4,17 @@
 
 """GEOSnap: offline extraction and mapping of geolocation records."""
 
+import sys
+from pathlib import Path
+
 APP_NAME = "GEOSnap"
 AUTHOR_NAME = "ot2i7ba"
 AUTHOR_PAGE_URL = "https://github.com/ot2i7ba"
 COPYRIGHT_YEAR = 2026
-__version__ = "0.15.0"
+__version__ = "0.15.1"
+if getattr(sys, "frozen", False) and sys.platform == "win32":
+    # The build number belongs to this binary, even after it is moved or renamed.
+    __version__ = Path(__file__).with_name("_build_version.txt").read_text(encoding="ascii").strip()
 
 CONFIG_FILE_NAME = "config.toml"
 INPUT_DIR_NAME = "input"

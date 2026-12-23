@@ -4,48 +4,71 @@
 
 # PyInstaller build specification for GEOSnap (console application, one file).
 import sys
+from pathlib import Path
 
+from PyInstaller.config import CONF
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 # The batch build runs Python in isolated mode, without the project on sys.path.
 sys.path.insert(0, SPECPATH)
-from geosnap.windows_build import EXE_NAME, version_info
+from geosnap import APP_NAME
+from geosnap.windows_build import build_windows, version_info
 
-textual_datas, textual_binaries, textual_hidden_imports = collect_all("textual")
 
-bundled_resources = [
-    ("geosnap/mapping/template", "geosnap/mapping/template"),
-    ("geosnap/mapping/vendor", "geosnap/mapping/vendor"),
-    ("geosnap/tui/styles.tcss", "geosnap/tui"),
-    ("config.toml", "."),
-]
+def package(folder, version):
+    # PyInstaller's one-file EXE writes to CONF["distpath"]. Keep the final
+    # directory untouched until the complete executable has been checked.
+    CONF["distpath"] = str(folder)
+    textual_datas, textual_binaries, textual_hidden_imports = collect_all("textual")
 
-analysis = Analysis(
-    ["GEOSnap.py"],
-    pathex=[],
-    binaries=textual_binaries,
-    datas=bundled_resources + textual_datas + collect_data_files("tzdata"),
-    # ZoneInfo loads the regional tzdata packages by name on Windows.
-    hiddenimports=textual_hidden_imports + collect_submodules("tzdata"),
-    hookspath=[],
-    runtime_hooks=[],
-    excludes=[],
-    noarchive=False,
-)
+    bundled_resources = [
+        ("geosnap/mapping/template", "geosnap/mapping/template"),
+        ("geosnap/mapping/vendor", "geosnap/mapping/vendor"),
+        ("geosnap/tui/styles.tcss", "geosnap/tui"),
+        ("config.toml", "."),
+    ]
 
-archive = PYZ(analysis.pure)
+    if version:
+        # Freeze the selected version without editing the source or reading dist at runtime.
+        stamp = Path(workpath) / "_build_version.txt"
+        stamp.write_text(version, encoding="ascii")
+        bundled_resources.append((str(stamp), "geosnap"))
 
-executable = EXE(
-    archive,
-    analysis.scripts,
-    analysis.binaries,
-    analysis.datas,
-    [],
-    name=EXE_NAME if sys.platform == "win32" else "GEOSnap",
-    version=version_info() if sys.platform == "win32" else None,
-    debug=False,
-    strip=False,
-    upx=False,
-    console=True,
-    icon="assets/GEOSnap.ico",
-)
+    analysis = Analysis(
+        ["GEOSnap.py"],
+        pathex=[],
+        binaries=textual_binaries,
+        datas=bundled_resources + textual_datas + collect_data_files("tzdata"),
+        # ZoneInfo loads the regional tzdata packages by name on Windows.
+        hiddenimports=textual_hidden_imports + collect_submodules("tzdata"),
+        hookspath=[],
+        runtime_hooks=[],
+        excludes=[],
+        noarchive=False,
+    )
+
+    archive = PYZ(analysis.pure)
+
+    EXE(
+        archive,
+        analysis.scripts,
+        analysis.binaries,
+        analysis.datas,
+        [],
+        name=f"{APP_NAME}_v{version}.exe" if version else APP_NAME,
+        version=version_info(version) if version else None,
+        debug=False,
+        strip=False,
+        upx=False,
+        console=True,
+        icon="assets/GEOSnap.ico",
+    )
+
+
+if sys.platform == "win32":
+    try:
+        build_windows(Path(SPECPATH), Path(DISTPATH), package)
+    finally:
+        CONF["distpath"] = DISTPATH
+else:
+    package(DISTPATH, None)

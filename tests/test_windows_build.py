@@ -1,61 +1,152 @@
-"""Check release naming and replacement without running a Windows binary."""
+"""Exercise release publication on a temporary filesystem without Windows or PyInstaller."""
 
+import runpy
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from geosnap import APP_NAME, __version__
-from geosnap.windows_build import EXE_NAME, publish
+from geosnap import APP_NAME
+from geosnap.windows_build import STATE, build_windows
 
 
 class WindowsBuildTests(unittest.TestCase):
     def setUp(self):
-        work = TemporaryDirectory(prefix="GEOSnap build ")
+        work = TemporaryDirectory(prefix="GEOSnap build ! ")
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
-        self.name = f"{APP_NAME}_v{__version__}.exe"
-        self.target = self.root / "dist" / self.name
-        self.candidate = self.root / "build" / "staging" / self.name
-        self.candidate.parent.mkdir(parents=True)
-        self.candidate.write_bytes(b"new")
+        self.dist = self.root / "dist"
+        self.source = self.root / "geosnap" / "entry.py"
+        self.source.parent.mkdir()
+        self.source.write_bytes(b"first")
+        self.built = []
+        self.run = self.enterContext(patch("geosnap.windows_build.subprocess.run"))
+        self.enterContext(patch("geosnap.windows_build.__version__", "0.15.1"))
+        self.enterContext(patch("builtins.print"))
 
-    @patch("geosnap.windows_build.subprocess.run")
-    def test_first_build_and_rebuild_use_only_the_current_filename(self, run):
-        self.assertEqual(EXE_NAME, self.name)
-        run.return_value.stdout = f"{APP_NAME} {__version__}\r\n"
-        self.assertEqual(publish(self.root), self.target)
-        self.assertEqual(run.call_args.args[0], [self.candidate, "--version"])
-        self.assertTrue(run.call_args.kwargs["check"])
-        self.assertEqual(list(self.target.parent.iterdir()), [self.target])
-        self.assertEqual(self.target.read_bytes(), b"new")
-        others = [self.target.parent / name for name in ("GEOSnap_v0.1.0.exe", "GEOSnap.exe", "config.toml")]
-        for other in others:
-            other.write_bytes(b"keep")
-        self.candidate.write_bytes(b"rebuilt")
-        publish(self.root)
-        self.assertEqual(self.target.read_bytes(), b"rebuilt")
-        for other in others:
-            self.assertEqual(other.read_bytes(), b"keep")
+    def package(self, folder, version):
+        self.built.append(version)
+        (folder / f"{APP_NAME}_v{version}.exe").write_bytes(self.source.read_bytes())
+        self.run.return_value.stdout = f"{APP_NAME} {version}\r\n"
 
-    @patch("geosnap.windows_build.subprocess.run")
-    def test_wrong_version_or_failed_start_preserves_existing_build(self, run):
-        self.target.parent.mkdir()
-        self.target.write_bytes(b"old")
-        run.return_value.stdout = f"{APP_NAME} 99.0.0\n"
+    def build(self):
+        return build_windows(self.root, self.dist, self.package)
+
+    def test_change_creates_an_independent_complete_folder(self):
+        first = self.build()
+        self.assertEqual(first, self.dist / "GEOSnap_v0.15.1" / "GEOSnap_v0.15.1.exe")
+        self.assertEqual(self.run.call_args.args[0][1], "--version")
+        self.assertTrue(self.run.call_args.kwargs["check"])
+        for path in ("input/test", "output/test", "config.toml"):
+            (first.parent / path).write_bytes(b"keep")
+        self.source.write_bytes(b"other")
+        second = self.build()
+        self.assertEqual(second, self.dist / "GEOSnap_v0.15.2" / "GEOSnap_v0.15.2.exe")
+        self.assertEqual(first.read_bytes(), b"first")
+        self.assertEqual(second.read_bytes(), b"other")
+        self.assertEqual({p.name for p in second.parent.iterdir()}, {second.name, "input", "output"})
+        for name in ("input", "output"):
+            self.assertEqual(list((second.parent / name).iterdir()), [])
+        for path in ("input/test", "output/test", "config.toml"):
+            self.assertEqual((first.parent / path).read_bytes(), b"keep")
+
+    def test_unchanged_sources_do_not_rebuild_or_consume_a_version(self):
+        first = self.build()
+        self.source.touch()
+        for name in ("build/temp.py", ".git/HEAD", ".venv/site.py", "geosnap/__pycache__/x.pyc",
+                     "input/record.txt", "output/map.html", "dist/GEOSnap_v0.15.1/input/case.py"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"ignore")
+        (first.parent / "output").rmdir()
+        self.assertEqual(self.build(), first)
+        self.assertTrue((first.parent / "output").is_dir())
+        self.assertEqual(self.built, ["0.15.1"])
+        self.assertEqual(self.run.call_count, 1)
+
+    def test_resources_config_docs_renames_and_deletions_count(self):
+        self.build()
+        asset = self.root / "assets" / "icon.ico"
+        asset.parent.mkdir()
+        asset.write_bytes(b"image")
+        self.build()
+        asset = asset.rename(asset.with_name("new.ico"))
+        self.build()
+        asset.unlink()
+        self.build()
+        for name in ("config.toml", "README.md", "requirements.txt", "build_exe.bat", "GEOSnap.spec"):
+            (self.root / name).write_bytes(b"changed")
+            self.build()
+        self.assertEqual(self.built, [f"0.15.{n}" for n in range(1, 10)])
+
+    def test_legacy_exes_and_version_folders_are_reserved_numerically(self):
+        (self.dist / "GEOSnap_v0.15.9").mkdir(parents=True)
+        for name in ("GEOSnap.exe", "GEOSnap_v0.15.10.exe"):
+            (self.dist / name).write_bytes(b"keep")
+        self.assertEqual(self.build().stem, "GEOSnap_v0.15.11")
+        self.assertEqual((self.dist / "GEOSnap_v0.15.10.exe").read_bytes(), b"keep")
+        self.assertEqual((self.dist / "GEOSnap.exe").read_bytes(), b"keep")
+        with patch("geosnap.windows_build.__version__", "0.16.0"):
+            self.assertEqual(self.build().stem, "GEOSnap_v0.16.0")
+
+    def test_modified_binary_or_lost_metadata_never_causes_an_overwrite(self):
+        first = self.build()
+        first.write_bytes(b"keep")
+        second = self.build()
+        self.assertEqual(first.read_bytes(), b"keep")
+        self.assertEqual(second.stem, "GEOSnap_v0.15.2")
+        (self.dist / STATE).write_bytes(b"corrupt")
+        self.assertEqual(self.build().stem, "GEOSnap_v0.15.3")
+        self.assertTrue(second.is_file())
+
+    def test_failed_or_mismatched_build_preserves_data_and_retries_same_number(self):
+        first = self.build()
+        previous = (self.dist / STATE).read_bytes()
+        self.source.write_bytes(b"changed")
+
+        def mismatch(folder, version):
+            self.package(folder, version)
+            self.run.return_value.stdout = "GEOSnap 0.1.1"
+
         with self.assertRaises(ValueError):
-            publish(self.root)
-        run.side_effect = subprocess.CalledProcessError(1, "start")
+            build_windows(self.root, self.dist, mismatch)
+        self.run.side_effect = subprocess.CalledProcessError(1, "start")
         with self.assertRaises(subprocess.CalledProcessError):
-            publish(self.root)
-        self.assertEqual(self.target.read_bytes(), b"old")
-        self.assertEqual(self.candidate.read_bytes(), b"new")
+            self.build()
+        self.run.side_effect = None
+        self.assertEqual((self.dist / STATE).read_bytes(), previous)
+        self.assertEqual(first.read_bytes(), b"first")
+        self.assertEqual(set(self.dist.iterdir()), {first.parent, self.dist / STATE})
+        self.assertEqual(self.build().stem, "GEOSnap_v0.15.2")
 
-    def test_missing_exe_cannot_replace_the_previous_version(self):
-        self.candidate.unlink()
-        self.target.parent.mkdir()
-        self.target.write_bytes(b"previous")
-        with self.assertRaises(FileNotFoundError):
-            publish(self.root)
-        self.assertEqual(self.target.read_bytes(), b"previous")
+    def test_change_during_packaging_cannot_publish_stale_sources(self):
+        def changed(folder, version):
+            self.package(folder, version)
+            self.source.write_bytes(b"changed during build")
+
+        with self.assertRaises(RuntimeError):
+            build_windows(self.root, self.dist, changed)
+        self.assertEqual(list(self.dist.iterdir()), [])
+        self.assertEqual(self.build().stem, "GEOSnap_v0.15.1")
+
+    def test_another_build_finishing_first_cannot_be_overwritten(self):
+        target = self.dist / "GEOSnap_v0.15.1"
+
+        def concurrent(folder, version):
+            self.package(folder, version)
+            target.mkdir()
+            (target / "GEOSnap_v0.15.1.exe").write_bytes(b"already published")
+
+        with self.assertRaises(FileExistsError):
+            build_windows(self.root, self.dist, concurrent)
+        self.assertEqual((target / "GEOSnap_v0.15.1.exe").read_bytes(), b"already published")
+        self.assertEqual(self.build().stem, "GEOSnap_v0.15.2")
+
+    def test_frozen_version_is_independent_of_the_filename_and_dist(self):
+        init = self.root / "geosnap" / "__init__.py"
+        init.write_bytes((Path(__file__).parents[1] / "geosnap" / "__init__.py").read_bytes())
+        (init.parent / "_build_version.txt").write_text("0.15.32", encoding="ascii")
+        with patch.object(sys, "frozen", True, create=True), patch.object(sys, "platform", "win32"):
+            self.assertEqual(runpy.run_path(str(init))["__version__"], "0.15.32")

@@ -56,17 +56,10 @@ if not "%errorlevel%"=="0" (
     goto cleanup
 )
 
-echo [3/4] GEOSnap mit Versionsnummer erstellen
-"%builder%" -I -m PyInstaller --clean --noconfirm --log-level WARN --distpath build\staging GEOSnap.spec
+echo [3/4] Projektstand und Versionsnummer pruefen
+"%builder%" -I -m PyInstaller --clean --noconfirm --log-level WARN GEOSnap.spec
 if not "%errorlevel%"=="0" (
-    echo FEHLER: Erstellung fehlgeschlagen. Siehe Meldung oben.
-    goto cleanup
-)
-
-echo [4/4] Neue EXE starten, Version pruefen und im dist-Ordner speichern
-"%builder%" -B -m geosnap.windows_build
-if not "%errorlevel%"=="0" (
-    echo FEHLER: Starttest oder Speichern fehlgeschlagen. Siehe Meldung oben.
+    echo FEHLER: Erstellung oder Starttest fehlgeschlagen. Siehe Meldung oben.
     goto cleanup
 )
 set "status=0"
