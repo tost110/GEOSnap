@@ -10,6 +10,10 @@ set "PYTHON_MANAGER_AUTOMATIC_INSTALL=0"
 set "PYTHONPATH="
 set "check=import sys; from geographiclib.geodesic import Geodesic; from zoneinfo import ZoneInfo; ZoneInfo('Europe/Berlin'); sys.exit(0 if sys.version_info[:2] >= (3, 11) else 1)"
 set "runner=.venv\Scripts\python.exe"
+if not exist "%runner%" goto builder
+%runner% -B -c "%check%" >nul 2>nul && goto run
+:builder
+set "runner=build\venv\Scripts\python.exe"
 if not exist "%runner%" goto launcher
 %runner% -B -c "%check%" >nul 2>nul && goto run
 :launcher
