@@ -104,9 +104,11 @@ GEOSnap is developed and tested on Windows 11 and Linux. From source it should r
 
 1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/) on Windows.
 2. Clone the repository or extract the entire ZIP.
-3. Double-click **[build_exe.bat](build_exe.bat)** in the project folder. The finished program is **`dist\GEOSnap.exe`**.
+3. Double-click **[build_exe.bat](build_exe.bat)** in the project folder. The finished program appears in `dist` with its version in the filename, for example **`dist\GEOSnap_v0.15.0.exe`**.
 
-The batch file creates a private Python environment in `build\venv` and reuses it on later builds. The first build needs access to a Python package source. It installs missing dependencies, checks the configuration and builds a single console executable using `GEOSnap.spec`. The new EXE must pass a `--version` start test before it replaces the previous one. Existing settings, inputs and results in `dist` stay intact. Close any running copy before rebuilding.
+The batch file creates a private Python environment in `build\venv` and reuses it on later builds. The first build needs access to a Python package source. It installs missing dependencies, checks the configuration and builds a single console executable using `GEOSnap.spec`.
+
+The filename and Windows file and product versions come from `__version__` in [geosnap/__init__.py](geosnap/__init__.py). The batch file checks the staged EXE's `--version` output before replacing a build of the same version. Close that version before rebuilding. Other versions and any older `GEOSnap.exe` stay in place. Copies in the same folder share `config.toml`, `input` and `output`.
 
 For a command prompt or script, use `build_exe.bat --no-pause`. It returns zero on success and a nonzero exit code on failure.
 
@@ -128,6 +130,9 @@ python -m venv .venv
 > To run from source without building, create a virtual environment with `python -m venv .venv`, install the packages with `.venv\Scripts\python -m pip install -r requirements.txt` and start `.venv\Scripts\python GEOSnap.py`.
 
 ## Usage
+
+Use the actual filename of your build wherever an example says `GEOSnap.exe`.
+
 ### Step by step
 1. Put the files you want to look at into the `input\` folder next to `GEOSnap.exe`.
 2. Start `GEOSnap.exe`. The file list shows the supported files in `input\`; press **H** to see which formats are accepted.

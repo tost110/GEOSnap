@@ -3,7 +3,13 @@
 # This code is licensed under the MIT License (see LICENSE for details).
 
 # PyInstaller build specification for GEOSnap (console application, one file).
+import sys
+
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
+
+# The batch build runs Python in isolated mode, without the project on sys.path.
+sys.path.insert(0, SPECPATH)
+from geosnap.windows_build import EXE_NAME, version_info
 
 textual_datas, textual_binaries, textual_hidden_imports = collect_all("textual")
 
@@ -35,7 +41,8 @@ executable = EXE(
     analysis.binaries,
     analysis.datas,
     [],
-    name="GEOSnap",
+    name=EXE_NAME if sys.platform == "win32" else "GEOSnap",
+    version=version_info() if sys.platform == "win32" else None,
     debug=False,
     strip=False,
     upx=False,

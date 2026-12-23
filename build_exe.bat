@@ -11,11 +11,10 @@ set "PYTHONNOUSERSITE=1"
 set "PYLAUNCHER_ALLOW_INSTALL="
 set "PYTHON_MANAGER_AUTOMATIC_INSTALL=0"
 set "builder=build\venv\Scripts\python.exe"
-set "candidate=build\staging\GEOSnap.exe"
 set "probe=import sys, venv; sys.exit(sys.version_info < (3, 11))"
 
 echo [1/4] GEOSnap - Python und Projektdateien pruefen
-for %%F in (GEOSnap.py GEOSnap.spec requirements.txt config.toml assets\GEOSnap.ico geosnap\tui\styles.tcss geosnap\mapping\template\map.html geosnap\mapping\vendor\leaflet.js) do (
+for %%F in (GEOSnap.py GEOSnap.spec requirements.txt config.toml assets\GEOSnap.ico geosnap\windows_build.py geosnap\tui\styles.tcss geosnap\mapping\template\map.html geosnap\mapping\vendor\leaflet.js) do (
     if not exist "%%F" (
         echo FEHLER: %%F fehlt. Bitte das gesamte Projekt entpacken.
         goto cleanup
@@ -57,27 +56,21 @@ if not "%errorlevel%"=="0" (
     goto cleanup
 )
 
-echo [3/4] GEOSnap.exe erstellen
+echo [3/4] GEOSnap mit Versionsnummer erstellen
 "%builder%" -I -m PyInstaller --clean --noconfirm --log-level WARN --distpath build\staging GEOSnap.spec
-if not "%errorlevel%"=="0" goto build_failed
-if not exist "%candidate%" goto build_failed
-
-echo [4/4] Neue EXE starten und Version pruefen
-"%candidate%" --version
-if not "%errorlevel%"=="0" goto build_failed
-if not exist "dist\" mkdir "dist"
-"%builder%" -I -c "import os; os.replace(r'%candidate%', r'dist\GEOSnap.exe')"
 if not "%errorlevel%"=="0" (
-    echo FEHLER: EXE konnte nicht gespeichert werden. GEOSnap schliessen und Schreibrechte pruefen.
+    echo FEHLER: Erstellung fehlgeschlagen. Siehe Meldung oben.
+    goto cleanup
+)
+
+echo [4/4] Neue EXE starten, Version pruefen und im dist-Ordner speichern
+"%builder%" -B -m geosnap.windows_build
+if not "%errorlevel%"=="0" (
+    echo FEHLER: Starttest oder Speichern fehlgeschlagen. Siehe Meldung oben.
     goto cleanup
 )
 set "status=0"
-echo.
-echo Fertig: "%~dp0dist\GEOSnap.exe"
-goto cleanup
 
-:build_failed
-echo FEHLER: Erstellung oder Starttest fehlgeschlagen. Siehe Meldung oben.
 :cleanup
 popd
 :finish
