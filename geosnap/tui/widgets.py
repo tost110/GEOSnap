@@ -14,7 +14,7 @@ from importlib import resources
 from typing import ClassVar
 from zoneinfo import available_timezones
 
-from textual import events
+from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
@@ -138,13 +138,21 @@ class FilteredChoiceField(Widget):
     FilteredChoiceField Input {
         width: 1fr;
     }
+    FilteredChoiceField .choice-toggle {
+        width: 3;
+        height: 3;
+        content-align: center middle;
+        pointer: pointer;
+        color: $accent;
+    }
+    FilteredChoiceField .choice-toggle:hover {
+        background: $block-hover-background;
+    }
     FilteredChoiceField > ChoiceList {
         display: none;
         width: 1fr;
         height: auto;
-        max-height: 10;
         overlay: screen;
-        constrain: none inside;
         border: tall $border-blurred;
         background: $surface;
     }
@@ -177,6 +185,7 @@ class FilteredChoiceField(Widget):
     def compose(self) -> ComposeResult:
         with Horizontal():
             yield Input(value=self._initial_entry, placeholder=self._placeholder)
+            yield Static("▼", classes="choice-toggle")
             yield from self.compose_beside_entry()
         yield ChoiceList()
 
@@ -202,7 +211,7 @@ class FilteredChoiceField(Widget):
         return self.query_one(Input).value
 
     class ChoicesToggled(Message):
-        """The list opened or closed; it lies over whatever is below the field."""
+        """The choice list opened or closed beside its field."""
 
         def __init__(self, field: FilteredChoiceField) -> None:
             super().__init__()
@@ -232,6 +241,17 @@ class FilteredChoiceField(Widget):
             self.query_one(ChoiceList).action_cursor_down()
         else:
             self._open_choices(self.choice_names())
+
+    @on(events.Click, ".choice-toggle")
+    def toggle_choices(self, event: events.Click) -> None:
+        event.stop()
+        if event.button != 1:
+            return
+        self.query_one(Input).focus(scroll_visible=False)
+        if self.choices_open:
+            self.action_close_choices()
+        else:
+            self.action_choice_down()
 
     def action_choice_up(self) -> None:
         self.query_one(ChoiceList).action_cursor_up()
@@ -383,7 +403,6 @@ class ZoneField(FilteredChoiceField):
     DEFAULT_CSS = """
     ZoneField > ChoiceList {
         min-width: 60;
-        constrain: inside inside;
     }
     """
 

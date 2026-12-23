@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 import logging
+from bisect import bisect_right
 from pathlib import Path
 
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual.message import Message
 from textual.widgets import Footer, Label, ListItem, ListView, Static
 
 from geosnap import INPUT_DIR_NAME
@@ -49,6 +51,32 @@ def discover_input_files(app_root: Path) -> list[Path]:
     return sorted(candidates, key=lambda path: path.name.lower())
 
 
+class FileItem(ListItem):
+    """Keep the mark separate from the filename so marking never opens the file."""
+
+    class MarkRequested(Message):
+        def __init__(self, index: int) -> None:
+            super().__init__()
+            self.index = index
+
+    def __init__(self, index: int, text: str, marked: bool) -> None:
+        super().__init__(
+            Label(MARKED_PREFIX if marked else UNMARKED_PREFIX, classes="file-mark", markup=False),
+            Label(text, markup=False),
+            id=f"file-{index + 1}",
+        )
+        self.file_index = index
+
+    def on_click(self, event: events.Click) -> None:
+        if event.button != 1:
+            event.prevent_default()
+            event.stop()
+        elif event.screen_offset in self.query_one(".file-mark").region:
+            event.prevent_default()
+            event.stop()
+            self.post_message(self.MarkRequested(self.file_index))
+
+
 class FileSelectScreen(ContentScreen[list[Path] | None]):
     """Dismisses with the marked files in list order, or the highlighted file alone."""
 
@@ -63,8 +91,8 @@ class FileSelectScreen(ContentScreen[list[Path] | None]):
         # key itself works at every width and the prompt names it.
         Binding("h", "show_format_help", "Formats"),
         # Not in the footer: its five keys fill 60 columns, and the arrow keys scroll the list.
-        Binding("pagedown", "scroll_content(1, True)", show=False, priority=True),
-        Binding("pageup", "scroll_content(-1, True)", show=False, priority=True),
+        Binding("pagedown", "page_files(1)", show=False, priority=True),
+        Binding("pageup", "page_files(-1)", show=False, priority=True),
     ]
     # The list is focused by hand: the automatic focus scrolls the still unsized content.
     AUTO_FOCUS = ""
@@ -73,6 +101,7 @@ class FileSelectScreen(ContentScreen[list[Path] | None]):
         super().__init__()
         self.app_root = app_root
         self.input_files = self._reload_input_files()
+        self._initial_index = 0
         self.marked_files: set[Path] = set()
         self._typed_digits = ""
 
@@ -82,23 +111,23 @@ class FileSelectScreen(ContentScreen[list[Path] | None]):
             yield Label("Input files", classes="heading")
             yield Label(
                 f"Files ({INPUT_SUFFIX_TEXT}) in the {INPUT_DIR_NAME}/ directory next to the "
-                "application. Enter or a click opens the highlighted file, or the marked ones. "
-                "Space marks files to combine in one project. A number opens that file; once "
+                "application. Press Space or click [ ] to mark files for one project. "
+                "Enter or a filename click opens the marked files or the current file. "
+                "A number opens that file; once "
                 "files are marked, it toggles its mark. P shows finished projects, H the input "
                 "formats.",
                 id="prompt",
                 classes="instructions",
+                markup=False,
             )
             if self.input_files:
                 yield ListView(
                     *[
-                        ListItem(
-                            Label(self._entry_text(index), markup=False),
-                            id=f"file-{index}",
-                        )
-                        for index in range(1, len(self.input_files) + 1)
+                        FileItem(index, self._entry_text(index + 1), path in self.marked_files)
+                        for index, path in enumerate(self.input_files)
                     ],
                     id="file-list",
+                    initial_index=self._initial_index,
                 )
             else:
                 yield Label(
@@ -158,8 +187,31 @@ class FileSelectScreen(ContentScreen[list[Path] | None]):
             event.item.scroll_visible(animate=False)
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
-        if event.list_view.index is not None:
-            self._dismiss_with_selection(event.list_view.index)
+        self._dismiss_with_selection(event.index)
+
+    def on_file_item_mark_requested(self, event: FileItem.MarkRequested) -> None:
+        self.action_clear_digits()
+        files = self.query_one(ListView)
+        files.focus(scroll_visible=False)
+        files.index = event.index
+        self._toggle_mark(event.index)
+
+    def action_page_files(self, direction: int) -> None:
+        """Page the highlight with the list, including when long names wrap."""
+        if not self.input_files:
+            self.action_scroll_content(direction, True)
+            return
+        files = self.query_one(ListView)
+        current = files.highlighted_child
+        if current is None:
+            return
+        content = self.query_one(ContentArea)
+        viewport = content.scrollable_content_region.shrink(files.dock_gutter)
+        distance = direction * max(1, viewport.height - 1)
+        anchor = min(max(current.region.y, viewport.y), viewport.bottom - 1)
+        target = bisect_right(files.children, anchor + distance, key=lambda row: row.region.y)
+        files.index = max(0, target - 1)
+        content.scroll_relative(y=distance, animate=False, immediate=True)
 
     def action_choose(self) -> None:
         if not self.input_files:
@@ -183,8 +235,14 @@ class FileSelectScreen(ContentScreen[list[Path] | None]):
         self._show_digit_buffer("")
 
     async def action_refresh(self) -> None:
-        """Re-read the input/ directory and rebuild the list in place, keeping marks."""
+        """Keep marks and the highlighted file even if new files sort ahead of it."""
+        previous = self.query_one(ListView).index if self.input_files else None
+        current = self.input_files[previous] if previous is not None else None
         self.input_files = self._reload_input_files()
+        if current is not None and current in self.input_files:
+            self._initial_index = self.input_files.index(current)
+        else:
+            self._initial_index = min(previous or 0, max(0, len(self.input_files) - 1))
         self.marked_files &= set(self.input_files)
         self._typed_digits = ""
         await self.recompose()
@@ -223,19 +281,18 @@ class FileSelectScreen(ContentScreen[list[Path] | None]):
             self.marked_files.remove(path)
         else:
             self.marked_files.add(path)
-        entry_label = self.query_one(f"#file-{index + 1}", ListItem).query_one(Label)
-        entry_label.update(self._entry_text(index + 1))
+        mark = self.query_one(f"#file-{index + 1} .file-mark", Label)
+        mark.update(MARKED_PREFIX if path in self.marked_files else UNMARKED_PREFIX)
         self._show_selection_status()
 
     def _entry_text(self, number: int) -> str:
         path = self.input_files[number - 1]
-        prefix = MARKED_PREFIX if path in self.marked_files else UNMARKED_PREFIX
         try:
             size_text = format_file_size(path.stat().st_size)
         except OSError:
             # Removed or unreadable since the list was built; R refreshes the list.
             size_text = "missing"
-        return f"{prefix} {number}. {path.name}  ({size_text})"
+        return f"{number}. {path.name}  ({size_text})"
 
     def _show_selection_status(self) -> None:
         marked_count = len(self.marked_files)

@@ -82,6 +82,24 @@ WindowTooSmallScreen Label {
     height: auto;
 }
 
+#file-list FileItem {
+    layout: horizontal;
+}
+
+#file-list Label {
+    pointer: pointer;
+}
+
+#file-list .file-mark {
+    width: 4;
+    padding-right: 1;
+    text-style: bold;
+}
+
+#file-list .file-mark:hover {
+    text-style: bold underline;
+}
+
 /* Docked: the typed number stays in view when the list is long. */
 #digit-buffer {
     dock: bottom;
@@ -92,6 +110,15 @@ WindowTooSmallScreen Label {
 
 #empty-hint {
     color: $warning;
+}
+
+/* Leave the three-row field visible when the list opens above it.
+   At the minimum 20 rows there is room for seven rows of choices. */
+Select > SelectOverlay, FilteredChoiceField > ChoiceList {
+    max-height: 35vh;
+    margin-bottom: 3;
+    constrain: inside inflect;
+    pointer: pointer;
 }
 
 /* Project setup */
@@ -150,7 +177,8 @@ WindowTooSmallScreen Label {
 }
 
 #display-zone {
-    width: 40;
+    width: 1fr;
+    max-width: 40;
 }
 
 #display-zone-confirm-row {

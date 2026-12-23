@@ -66,6 +66,8 @@ All screenshots show invented sample data.
 
 ## A closer look
 
+Pause over a point to read its record. Move onto the card to scroll or copy its text and press **Esc** to close it. For a clear map while moving the pointer, turn off **View → Hover tips**. Click or tap a point to see its record in this mode. The choice applies to the open map only.
+
 ### Overlaying sources
 The real value usually lies between the files, not in one of them. GEOSnap puts every source on the same map in its own colour and compares them: an **encounter** is a time where two sources reported within 10 minutes and 100 metres of each other by default, or within the combined accuracy of the two reports. If both moved together for a while, the encounter becomes a **joint movement**. Stays of two sources at the same spot become **shared places**. Each encounter states its smallest time offset and its closest distance, so you can judge how close "close" really was.
 
@@ -115,7 +117,7 @@ GEOSnap is developed and tested on Windows 11 and Linux. From source it should r
 ### Step by step
 1. Put the files you want to look at into the `input\` folder next to `GEOSnap.exe`.
 2. Start `GEOSnap.exe`. The file list shows the supported files in `input\`; press **H** to see which formats are accepted.
-3. Mark one or more files with **Space** and press **Enter**. With nothing marked, a file's number opens just that one.
+3. Mark one or more files with **Space** or click their `[ ]` boxes, then press **Enter**. With nothing marked, a file's number opens just that one.
 4. In the project setup, name the project and give each source a name, type, colour and accuracy level. Optionally add a reference and your name (fields *Case reference* and *Examiner*) and places to check the sources against (*Case places…*). For a CSV file, **Columns…** sets the column mapping; the dialog opens by itself when something needs your confirmation.
 5. Press **Enter** to start. GEOSnap reads, checks, analyses and writes the project folder.
 6. On the summary screen, press **O** to open the map in your browser. The summary also shows the SHA-256 of the manifest: note it down, it is the anchor for every other hash.
@@ -194,7 +196,7 @@ After installing the requirements, run the Python tests from the project root. T
 
 ```sh
 python -m unittest discover -s tests -v
-node --test tests/map.test.js
+node --test tests/map.test.js tests/hover.test.js tests/timeline.test.js
 ```
 
 ## Third-party libraries

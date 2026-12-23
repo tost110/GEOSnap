@@ -392,7 +392,9 @@
     if (closest) {
       var minutesApart = Math.abs(closest.a.utcSeconds - closest.b.utcSeconds) / 60;
       L.polyline([latLngOf(closest.a), latLngOf(closest.b)], { color: "#1c2733", weight: 2, dashArray: "4 4" })
-        .bindTooltip(G.textElement("Closest reports on this map: " + G.formatDistance(closest.distance) + ", " + G.formatDuration(minutesApart) + " apart"), { sticky: true })
+        .bindRowsTooltip(function () {
+          return G.textElement("Closest reports on this map: " + G.formatDistance(closest.distance) + ", " + G.formatDuration(minutesApart) + " apart");
+        })
         .addTo(encounterDetailLayer);
     }
     document.getElementById("status").textContent = "Encounter " + encounter.id + ": " + inside[encounter.source_a].length + " + " +

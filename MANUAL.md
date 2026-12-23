@@ -70,7 +70,7 @@ This walk-through follows one project from the files to the analysis. The screen
 
 **1. Collect the files.** Copy the exports into `input\`. They can be of different formats: a KML file from a phone extraction, a GPX track from a watch and a CSV list can go into one project. Press **H** on the file list to see what each format needs.
 
-**2. Choose the files.** Mark every file that belongs to the project with **Space** and press **Enter**. With nothing marked, Enter (or the file's number) opens just the highlighted file. Press **R** to show files you added while GEOSnap is running.
+**2. Choose the files.** Press **Space** or click the `[ ]` box beside each file you want to combine. Press **Enter** or click a file name to open the marked files. With nothing marked, the file name opens that file and Enter opens the highlighted file. **Page Up** and **Page Down** move the highlight with the list. **R** refreshes the list and keeps your selection for files that are still present.
 
 **3. Set up the project.** The setup screen asks for a project name and shows one row per source:
 
@@ -460,7 +460,7 @@ The results appear in the report, in `case_places_<stamp>.csv`, on the map (laye
 ## The map
 The map is one HTML file, `map_<stamp>.html`, built around a Leaflet map with a toolbar above it.
 
-- **Toolbar.** The time filter (**From**, **To**, **Reset**), the accuracy slider ("Hide points with ± above"), *colour by time*, the time cursor with its transport buttons, the **View** toggles (Legend, Layers, Places, Sources, Timeline, Matrix), the **Map style**, the tools **Crystal**, **Speed**, **Briefing** and **Help**, and the exports **Print**, **PNG**, **CSV**, **GeoJSON** and **GPX**.
+- **Toolbar.** The time filter (**From**, **To**, **Reset**), the accuracy slider ("Hide points with ± above"), *colour by time*, the time cursor with its transport buttons, the **View** toggles (Legend, Layers, Places, Sources, Timeline, Matrix, Hover tips), the **Map style**, the tools **Crystal**, **Speed**, **Briefing** and **Help**, and the exports **Print**, **PNG**, **CSV**, **GeoJSON** and **GPX**.
 - **Layers.** The layer control groups the layers into *Records* (points, accuracy circles, sequence numbers, heatmap, convex hull), *Movement* (route, direction arrows, movement classes, stays, gaps, last known position), *Between sources* (encounters, shared places), *Case* (case places) and *Map* (graticule). At the start only points, the graticule, the last known positions, encounters and case places are on.
 - **Tooltips.** Hover over a point to see everything known about the record: source, position and accuracy, UTC and local time, positioning method, speed from the previous record, the original record, and under *From the record* every field of the source file. Click a point to see its previous and next neighbour with distance, time and speed.
 - **Briefing.** Last known position, stays and gaps per source (click a row to go there), key figures and the provenance of the map.
@@ -468,6 +468,12 @@ The map is one HTML file, `map_<stamp>.html`, built around a Leaflet map with a 
 - **Help.** Explains every layer, tool and tooltip row on the spot, with the parameters this map was generated with.
 
 The time filter and the accuracy slider change only what you see. Stays, gaps, encounters and the last known position were computed when the project was generated and do not follow the filter.
+
+**Hover tips.** Pause over a point for about a third of a second. The card stays beside the point so you can move onto it to copy text or scroll without zooming the map. Press **Esc** to dismiss it. The timeline shows a guide immediately and keeps its readout above the plot as you move along it.
+
+For a quieter view, clear **View → Hover tips**. This switches off automatic mouse hints on the map, timeline, controls and direction chart for this page. You can still focus controls with **Tab**. With hints off or on a touchscreen, click or tap a record to open its details. If a surroundings check is available, the same window offers that action. While **Speed** is active, point clicks select records for measurement.
+
+In a clickable results table, press **Tab** to enter the table, then use **↑**, **↓**, **Home** or **End** to move between rows. **Enter** or **Space** performs the same action as clicking the row.
 
 A control that has nothing to work with is greyed out but keeps its place, and its tooltip says why ("needs timestamps on at least half of the records: 3 of 40 have one").
 
