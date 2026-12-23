@@ -199,6 +199,12 @@ python -m unittest discover -s tests -v
 node --test tests/map.test.js tests/hover.test.js tests/timeline.test.js
 ```
 
+### Local visual check on Windows
+
+Run `Windows-Map-Test.cmd` from the source checkout with Python 3.11 or later and the requirements installed. It builds a synthetic offline map and uses an installed Edge or Chrome with a temporary profile. It saves two screenshots (1366 × 768 and 1920 × 1080) and `Demo.html` under `output/Windows-Map-Test-…/`. It installs nothing.
+
+The script checks the test project, map request and PNG files. Inspect both images for clipped controls and overlapping labels. Open `Demo.html` to check the interactions. Pause over the isolated points on either side of the centre, scroll the long records, press **Esc** and try clicking with **Hover tips** off. Check that the timeline readout leaves the source picker visible. This check is independent of the packaged executable.
+
 ## Third-party libraries
 GEOSnap relies on these open-source projects. Copyright remains with the respective authors; their licenses apply.
 

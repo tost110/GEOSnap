@@ -115,31 +115,31 @@ class CasePlacesScreen(ModalScreen[CasePlacesEntry | None]):
         self.edited_row: int | None = None
 
     def compose(self) -> ComposeResult:
-        with VerticalScroll(id="case-places-dialog"):
-            yield Label(
-                f"Case places from the case file (times in {self.zone_name})",
-                id="case-places-title",
-                markup=False,
-            )
-            yield DataTable(id="case-places-table", cursor_type="row", zebra_stripes=True)
-            yield Static("", id="case-places-detail", markup=False)
-            with Grid(id="case-place-grid"):
-                for field_name, field_label, placeholder in FIELD_INPUTS:
-                    yield Label(f"{field_label}:", classes="case-place-field-label")
-                    yield Input(
-                        placeholder=placeholder,
-                        id=INPUT_IDS[field_name],
-                        classes="case-place-input",
-                    )
-            with Horizontal(id="case-places-file-row"):
-                yield Select(
-                    [(Text(name), name) for name in self._csv_file_names()],
-                    prompt="CSV file in the input directory",
-                    id="case-places-file",
+        with Vertical(id="case-places-dialog"):
+            with VerticalScroll(id="case-places-body"):
+                yield Label(
+                    f"Case places from the case file (times in {self.zone_name})",
+                    id="case-places-title",
+                    markup=False,
                 )
-                yield Button("Load file", id="case-places-load")
-            # Docked below the scrolling body: a long refusal scrolls in its own area
-            # instead of pushing the buttons away.
+                yield DataTable(id="case-places-table", cursor_type="row", zebra_stripes=True)
+                yield Static("", id="case-places-detail", markup=False)
+                with Grid(id="case-place-grid"):
+                    for field_name, field_label, placeholder in FIELD_INPUTS:
+                        yield Label(f"{field_label}:", classes="case-place-field-label")
+                        yield Input(
+                            placeholder=placeholder,
+                            id=INPUT_IDS[field_name],
+                            classes="case-place-input",
+                        )
+                with Horizontal(id="case-places-file-row"):
+                    yield Select(
+                        [(Text(name), name) for name in self._csv_file_names()],
+                        prompt="CSV file in the input directory",
+                        id="case-places-file",
+                    )
+                    yield Button("Load file", id="case-places-load")
+            # Keep the footer outside the body so it cannot hide the focused input.
             with Vertical(id="case-places-footer"):
                 with VerticalScroll(id="case-places-feedback-area"):
                     yield Static("", id="case-places-feedback", markup=False)

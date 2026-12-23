@@ -126,6 +126,61 @@
   var stayLayer = L.layerGroup();
   var gapLayer = L.layerGroup();
   var lastLayer = L.layerGroup();
+  // Prefer the side away from the centre of the track. Near the edge try
+  // above and below the dot before turning back towards the other points.
+  function lastLabelOffset(at, w, h, size, boxes, dots) {
+    var left = [-w - 16, -h / 2], right = [16, -h / 2];
+    var centre = Math.max(4 - at.x, Math.min(-w / 2, size.x - at.x - w - 4));
+    var above = [centre, -h - 16], below = [centre, 16];
+    var options = at.x < size.x / 2 ? [left, above, below, right] : [right, above, below, left];
+    var clear = options.filter(function (offset) {
+      var x = at.x + offset[0], y = at.y + offset[1];
+      return x >= 4 && x + w <= size.x - 4 && y >= 4 && y + h <= size.y - 4 &&
+        !boxes.some(function (box) {
+          return x < box.right + 4 && x + w > box.left - 4 && y < box.bottom + 4 && y + h > box.top - 4;
+        });
+    });
+    return clear.find(function (offset) {
+      var x = at.x + offset[0], y = at.y + offset[1];
+      return !dots.some(function (dot) {
+        return dot.x > x - 7 && dot.x < x + w + 7 && dot.y > y - 7 && dot.y < y + h + 7;
+      });
+    }) || clear[0] || (at.y >= h + 20 ? above : below);
+  }
+  var lastLabelFrame = null;
+  function positionLastLabels() {
+    if (lastLabelFrame !== null || !G.map.hasLayer(lastLayer)) { return; }
+    lastLabelFrame = requestAnimationFrame(function () {
+      lastLabelFrame = null;
+      if (!G.map.hasLayer(lastLayer)) { return; }
+      var size = G.map.getSize();
+      var boxes = G.mapObstacles();
+      // Bound the extra work on large tracks, even when following playback.
+      var dots = [], positions = G.lastVisiblePositions || [];
+      var step = Math.max(1, Math.ceil(positions.length / 1000));
+      for (var i = 0; i < positions.length; i += step) {
+        dots.push(G.map.latLngToContainerPoint(positions[i]));
+      }
+      var placements = [];
+      lastLayer.eachLayer(function (marker) {
+        if (!(marker instanceof L.Marker)) { return; }
+        var icon = marker.getElement();
+        if (!icon) { return; }
+        var at = G.map.latLngToContainerPoint(marker.getLatLng());
+        if (at.x < 0 || at.x > size.x || at.y < 0 || at.y > size.y) { return; }
+        var w = icon.offsetWidth, h = icon.offsetHeight;
+        var offset = lastLabelOffset(at, w, h, size, boxes, dots);
+        placements.push({ icon: icon, offset: offset });
+        var x = at.x + offset[0], y = at.y + offset[1];
+        boxes.push({ left: x, right: x + w, top: y, bottom: y + h });
+      });
+      placements.forEach(function (item) {
+        item.icon.style.marginLeft = Math.round(item.offset[0]) + "px";
+        item.icon.style.marginTop = Math.round(item.offset[1]) + "px";
+      });
+    });
+  }
+  G.map.on("moveend resize", positionLastLabels);
   var ARROW_LIMIT = 1500;
   var NUMBER_LIMIT = 600;
 
@@ -290,7 +345,9 @@
       G.bindContextActions(L.circleMarker([last.lat, last.lon], { radius: 11, color: "#ffffff", weight: 3, fillColor: colour, fillOpacity: 1 })
         .bindRowsTooltip(function () { return textTooltip(lastRows); }), lastActions)
         .addTo(lastLayer);
-      G.bindContextActions(labelMarker([last.lat, last.lon], "last-label", "Last known · " + source.label + " · " + G.localText(last.local, last.offset), lastRows, { background: colour }), lastActions).addTo(lastLayer);
+      var label = "Last known · " + source.label + "\n" + G.localText(last.local, last.offset);
+      G.bindContextActions(labelMarker([last.lat, last.lon], "last-label", label, lastRows, { background: colour }), lastActions)
+        .on("add", positionLastLabels).addTo(lastLayer);
     }
   }
   function drawAnalysisLayers() {

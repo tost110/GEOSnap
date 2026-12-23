@@ -937,18 +937,46 @@
   function leaveTip() {
     if (openLayer && closeTimer === null) { closeTimer = setTimeout(closeMapCard, TIP_LEAVE_MS); }
   }
+  // Measure controls once per layout pass, never on every mouse move.
+  GEOSNAP.mapObstacles = function () {
+    var frame = mapFrame.getBoundingClientRect();
+    var boxes = [];
+    document.querySelectorAll("#map-area .floating-window, #map .leaflet-control").forEach(function (node) {
+      var rect = node.getBoundingClientRect();
+      if (rect.width && rect.height) {
+        boxes.push({ left: rect.left - frame.left, right: rect.right - frame.left,
+          top: rect.top - frame.top, bottom: rect.bottom - frame.top });
+      }
+    });
+    return boxes;
+  };
+  // Keep the centre free for the next point if the outer side has room.
   function showMapTip(layer, at, marker) {
     hideMapTip();
     if (!map.hasLayer(layer) || mapMoving) { return; }
     var size = map.getSize();
     var margin = 6;
     var gap = 12;
-    var right = at.x < size.x / 2;
-    var space = right ? size.x - at.x : at.x;
+    var maxHeight = Math.max(1, Math.min(window.innerHeight * 0.55, 380, size.y - 2 * margin));
+    var topLimit = Math.max(margin, Math.min(at.y - maxHeight / 2, size.y - maxHeight - margin));
+    var room = { left: at.x, right: size.x - at.x };
+    GEOSNAP.mapObstacles().forEach(function (box) {
+      if (box.bottom <= topLimit || box.top >= topLimit + maxHeight) { return; }
+      if (box.right <= at.x) { room.left = Math.min(room.left, at.x - box.right); }
+      if (box.left >= at.x) { room.right = Math.min(room.right, box.left - at.x); }
+    });
+    var right = at.x >= size.x / 2;
+    if ((right ? room.right : room.left) < 320 + margin + gap) { right = room.right >= room.left; }
+    var space = right ? room.right : room.left;
+    // On a very narrow map the card can overlap a panel, but never the pointer.
+    if (space < 240) {
+      right = at.x < size.x / 2;
+      space = right ? size.x - at.x : at.x;
+    }
     // Leave the pointer, and therefore the hit target, clear even on a split screen.
-    var width = Math.max(1, Math.min(480, space - margin - gap));
+    var width = Math.max(1, Math.min(430, space - margin - gap));
     mapTip.style.maxWidth = width + "px";
-    mapTip.style.maxHeight = "min(55vh, 380px, " + Math.max(1, size.y - 2 * margin) + "px)";
+    mapTip.style.maxHeight = maxHeight + "px";
     mapTip.appendChild(layer.buildMapTip());
     mapTip.hidden = false;
     mapTip.scrollTop = 0;
@@ -1140,7 +1168,6 @@
     if (point.lbl) { rows.push(["Name", point.lbl]); }
     var noteRows = point.note ? GEOSNAP.noteRows(point.note, [GEOSNAP.recordNounTitle(point.s)]) : { tool: [], record: [] };
     rows = rows.concat(noteRows.tool);
-    rows.push(["Original", record]);
     if (point.acc_known === false) {
       rows.push(["Latitude", String(point.lat)], ["Longitude", String(point.lon)], ["Accuracy", "not reported"]);
     } else {
@@ -1167,6 +1194,8 @@
     } else if (GEOSNAP.leftOutByMethod(point)) {
       rows.push(["Note", "left out of speed, stays and encounters: " + point.pm]);
     }
+    // A long GPX or CSV record can fill the card on its own. Show the facts first.
+    rows.push(["Original", record]);
     return GEOSNAP.rowsElement(GEOSNAP.withRecordRows(rows, noteRows.record));
   };
 
@@ -1180,13 +1209,13 @@
     if (record.lbl) { rows.push(["Name", record.lbl]); }
     var noteRows = record.note ? GEOSNAP.noteRows(record.note, [GEOSNAP.recordNounTitle(record.s)]) : { tool: [], record: [] };
     rows = rows.concat(noteRows.tool);
-    rows.push(["Original", original]);
     if (record.acc_known === false) {
       rows.push(["Latitude", String(record.lat)], ["Longitude", String(record.lon)], ["Accuracy", "not reported"]);
     } else {
       rows.push(["Latitude", record.lat + " ± " + record.acc + " m"], ["Longitude", record.lon + " ± " + record.acc + " m"]);
     }
     rows.push(["Timestamp", "none in the record"], [GEOSNAP.recordNounTitle(record.s), String(record.n)]);
+    rows.push(["Original", original]);
     return GEOSNAP.rowsElement(GEOSNAP.withRecordRows(rows, noteRows.record));
   };
   // The undated records the Points layer draws: those of the shown sources that pass the
@@ -1726,6 +1755,24 @@
   });
   GEOSNAP.capabilities.onChange(syncOverlays);
 
+  // Only fold panels that would obscure a record on first opening. Do this once
+  // so a user's choice survives zooming, playback, filtering and resizing.
+  function clearInitialView(positions) {
+    var frame = map.getContainer().getBoundingClientRect();
+    var panels = [document.getElementById("sources-window"), GEOSNAP.layersControl.getContainer()];
+    panels.forEach(function (panel) {
+      if (panel.hidden) { return; }
+      var rect = panel.getBoundingClientRect();
+      if (!rect.width || !rect.height) { return; }
+      var covered = positions.some(function (position) {
+        var pixel = map.latLngToContainerPoint(position);
+        var x = frame.left + pixel.x, y = frame.top + pixel.y;
+        return x >= rect.left - 10 && x <= rect.right + 10 && y >= rect.top - 10 && y <= rect.bottom + 10;
+      });
+      if (covered) { GEOSNAP.setWindowCollapsed(panel, true); }
+    });
+  }
+
   GEOSNAP.start = function () {
     if (GEOSNAP.started) { return; }
     // The view is set before anything is drawn: Leaflet refuses to place a marker on a map
@@ -1751,6 +1798,12 @@
     bindViewToggle("view-legend", "legendControl");
     bindViewToggle("view-layers", "layersControl");
     GEOSNAP.render();
+    // The first status text can wrap the toolbar onto another line.
+    map.invalidateSize();
+    clearInitialView(initialPositions);
+    if (window.ResizeObserver) {
+      new ResizeObserver(function () { map.invalidateSize(); }).observe(map.getContainer());
+    }
     if (initialPositions.length === 0) {
       document.getElementById("status").textContent = "No records to display";
     }

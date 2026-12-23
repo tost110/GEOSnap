@@ -254,6 +254,7 @@ class ProjectSetupScreen(ContentScreen[ProjectRequest | None]):
     # on_mount focuses the project name; the automatic focus would scroll the content
     # area before it has a size and hide the heading.
     AUTO_FOCUS = ""
+    SCROLL_AREA_SELECTORS = ("#content", "#name-feedback-area")
     BINDINGS = [
         Binding("enter", "start", "Start", priority=True),
         Binding("escape", "go_back", "Back"),
@@ -383,7 +384,9 @@ class ProjectSetupScreen(ContentScreen[ProjectRequest | None]):
                 markup=False,
             )
             yield Label(f"Online services: {describe_online_services(self.settings)}", markup=False)
-            # Docked below the scrolling fields: a refusal is in view wherever the focus is.
+        # Reserve space outside the scrolling fields so that Tab cannot focus
+        # an input hidden behind a validation message.
+        with ContentArea(id="name-feedback-area"):
             yield Static("", id="name-feedback", markup=False)
         yield Footer(show_command_palette=False)
 

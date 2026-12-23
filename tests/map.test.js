@@ -61,6 +61,22 @@ test("timeline and presence matrix distinguish a one-microsecond gap from a shar
   }
 });
 
+test("last-position labels avoid the layer control, adjacent dots and other labels", () => {
+  const ctx = vm.createContext({});
+  section("analysis", "function lastLabelOffset", "var lastLabelFrame", ctx);
+  const size = { x: 800, y: 220 };
+  const at = { x: 635, y: 90 };
+  const layers = { left: 676, top: 10, right: 790, bottom: 50 };
+  const above = ctx.lastLabelOffset(at, 150, 32, size, [], []);
+  assert.equal(above[1], -48);
+  const below = ctx.lastLabelOffset(at, 150, 32, size, [layers], []);
+  assert.equal(below[1], 16);
+  const inward = ctx.lastLabelOffset(at, 150, 32, size, [layers], [{ x: 645, y: 115 }]);
+  assert.equal(inward[0], -166);
+  const previous = { left: 465, top: 70, right: 620, bottom: 110 };
+  assert.equal(ctx.lastLabelOffset(at, 150, 32, size, [previous], [])[1], -48);
+});
+
 test("one KML placemark can contain multiple different segments", () => {
   const segments = [{ from_line: 7, to_line: 7, distance_m: 5 }, { from_line: 7, to_line: 7, distance_m: 400 }];
   const ctx = setup({ points: [], sources: [{ id: 1 }], analysis: { per_source: { "1": { segments } } } });

@@ -669,9 +669,9 @@
   function showTooltip(marked, seconds, clientX) {
     var entry = marked ? marked.entry : currentModel;
     if (tooltip.hidden) {
-      // Pin the readout above the plot. Its bottom edge stays still even if
-      // the number of lines changes. No layout measurement on every move.
-      var bottom = Math.min(window.innerHeight - 8, Math.max(60, plot.getBoundingClientRect().top - 6));
+      // Keep the whole header, including the source picker and key, clear.
+      // Measure once, keeping the bottom edge still as the number of lines changes.
+      var bottom = Math.min(window.innerHeight - 8, Math.max(60, panel.getBoundingClientRect().top - 6));
       tooltip.style.bottom = (window.innerHeight - bottom) + "px";
       tooltip.style.maxHeight = Math.max(0, bottom - 8) + "px";
       tooltip.style.left = Math.max(8, Math.min(clientX - 20, window.innerWidth - TIP_MAX_WIDTH - 8)) + "px";
@@ -763,7 +763,7 @@
     cancelHover();
     if (!tooltip.hidden && tooltip.scrollHeight > tooltip.clientHeight) {
       tooltip.style.pointerEvents = "auto";
-      leaveTimer = setTimeout(hideTooltip, 180);
+      leaveTimer = setTimeout(hideTooltip, 320);
     } else { hideTooltip(); }
   });
   tooltip.addEventListener("mouseenter", function () {
