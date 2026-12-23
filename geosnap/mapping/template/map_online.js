@@ -5,10 +5,8 @@
 (function () {
   "use strict";
 
-  // Check surroundings: places around a centre or along a shown route. A question
-  // inside the circles queried at generation is answered from the embedded places (documented in
-  // overpass_<stamp>.json); otherwise Overpass is asked live from this browser.
-  // Results are listed in the Places window, sorted by distance. Nothing here is recorded.
+  // Source-wide checks start locally. A single record, map point or route
+  // outside saved coverage can query Overpass directly on online maps.
   var G = window.GEOSNAP;
   var map = G.map;
   var payload = G.payload;
@@ -36,6 +34,11 @@
   var pickButton = byId("surroundings-pick");
   var routeButton = byId("surroundings-route");
   var routeSourceSelect = byId("surroundings-route-source");
+  var pointsButton = byId("surroundings-points");
+  var singleButton = byId("surroundings-single");
+  var pointIndex = byId("surroundings-index");
+  var onlineButton = byId("surroundings-live");
+  var placesWindow = byId("places-window");
   var nearestBox = byId("surroundings-nearest");
   var resultsBox = byId("surroundings-results");
   var sortRow = byId("surroundings-sort-row");
@@ -61,26 +64,38 @@
   function generationAnchors() {
     return (online.overpass_anchors || []).map(function (anchor) { return { lat: anchor.lat, lon: anchor.lon }; });
   }
-  // Without any embedded place the generation query failed or found nothing: no offline answer.
-  var anchors = embeddedEntries.length && queriedAtGeneration.length ? generationAnchors() : [];
+  // A successful empty answer covers the same area as one with hits.
+  var succeeded = online.overpass_succeeded === true ||
+    (online.overpass_succeeded == null && embeddedEntries.length > 0);
+  var anchors = succeeded && queriedAtGeneration.length ? generationAnchors() : [];
   G.surroundingsAnchors = anchors;
-
-  // A generation answer cut at the output limit or ended by a runtime error is incomplete: it
-  // never answers a check alone.
-  var generationIncomplete = online.overpass_truncated === true ||
-    (typeof online.overpass_remark === "string" && /runtime error/i.test(online.overpass_remark));
-  var INCOMPLETE_NOTE = "INCOMPLETE: the generation query was cut off";
-  // Every sample must lie deep enough inside one anchor circle that the checked circle around
-  // it (radius) is contained; all chosen categories must have been queried at generation.
-  function insideEmbeddedCircles(samples, radius, categories) {
-    if (!anchors.length) { return false; }
-    if (!categories.every(function (category) { return queriedAtGeneration.indexOf(category) >= 0; })) { return false; }
-    return samples.every(function (sample) {
-      return anchors.some(function (anchor) { return G.haversineMetres(sample[0], sample[1], anchor.lat, anchor.lon) + radius <= embeddedRadius; });
+  var generationIncomplete = online.overpass_truncated === true || online.overpass_malformed > 0 || !!online.overpass_remark;
+  function generationGap(categories) {
+    if (!anchors.length) { return "no saved search coverage"; }
+    if (generationIncomplete) { return "incomplete generation query"; }
+    if (categories.some(function (category) { return queriedAtGeneration.indexOf(category) < 0; })) {
+      return "some categories were not queried at generation";
+    }
+    return "";
+  }
+  // For a route segment, require a common circle covering both endpoints
+  // plus the corridor. This is conservative and needs no unbounded sampling.
+  function covered(radius, a, b) {
+    if (radius > embeddedRadius) { return false; }
+    return anchors.some(function (anchor) {
+      function inside(p) {
+        return G.haversineMetres(p.lat, p.lon, anchor.lat, anchor.lon) + radius <= embeddedRadius;
+      }
+      return inside(a) && (!b || inside(b));
     });
   }
-  function answerableOffline(samples, radius, categories) {
-    return !generationIncomplete && insideEmbeddedCircles(samples, radius, categories);
+  function coverageGap(check, categories) {
+    var gap = generationGap(categories);
+    if (gap) { return gap; }
+    var full = check.kind === "circle" ? covered(check.radius, check) : check.points.every(function (point, i) {
+      return covered(check.radius, point, check.kind === "route" && i ? check.points[i - 1] : null);
+    });
+    return full ? "" : "outside saved search coverage";
   }
 
   // ---- geometry: local metric projection, route simplification and distances --------------
@@ -115,26 +130,45 @@
     }
     return xy.map(function (point, index) { return index; }).filter(function (index) { return keep[index]; });
   }
-  // Positions between consecutive route points at most `spacing` apart (for the coverage test).
-  function densified(latLngs, spacing) {
-    var samples = [latLngs[0]];
-    for (var i = 1; i < latLngs.length; i++) {
-      var a = latLngs[i - 1], b = latLngs[i];
-      var steps = Math.ceil(G.haversineMetres(a[0], a[1], b[0], b[1]) / spacing);
-      for (var step = 1; step <= steps; step++) {
-        samples.push([a[0] + (b[0] - a[0]) * step / steps, a[1] + (b[1] - a[1]) * step / steps]);
+  // Combine nearby circles only for the optional online request. Use the
+  // original points and radius for all matches. Never silently drop a group.
+  function pointAreas(points, radius, categories) {
+    var areas = [], needAll = !!generationGap(categories);
+    // Merging two areas must never make an otherwise allowed category too dense.
+    var limit = categories.reduce(function (current, key) {
+      var maximum = catalogue[key].max_radius_m;
+      return maximum >= radius ? Math.min(current, maximum) : current;
+    }, MAX_RADIUS_M);
+    for (var i = 0; i < points.length; i++) {
+      var p = points[i], joined = false;
+      if (!needAll && covered(radius, p)) { continue; }
+      for (var j = 0; j < areas.length; j++) {
+        var area = areas[j];
+        var distance = G.haversineMetres(area.lat, area.lon, p.lat, p.lon);
+        if (distance <= radius && distance + radius <= limit) {
+          area.radius = Math.max(area.radius, Math.ceil(distance + radius));
+          joined = true;
+          break;
+        }
+      }
+      if (!joined) {
+        if (areas.length >= 10) { return null; }
+        areas.push({ kind: "circle", lat: p.lat, lon: p.lon, radius: radius });
       }
     }
-    return samples;
+    return areas;
   }
 
-  // A check: {kind: "circle", label, lat, lon, radius} or {kind: "route", label, sourceId, points,
-  // vertices, tolerance, radius (= corridor width)}. measure(place) adds distance (and bearing or
-  // the nearest route report) to a result entry.
   function measure(check, entry) {
     if (check.kind === "circle") {
       entry.distance = G.haversineMetres(check.lat, check.lon, entry.lat, entry.lon);
       entry.bearing = G.bearingDegrees(check.lat, check.lon, entry.lat, entry.lon);
+      return entry;
+    }
+    if (check.kind === "points") {
+      var nearest = check.nearest(entry.lat, entry.lon);
+      entry.distance = nearest.distance;
+      entry.passed = nearest.point;
       return entry;
     }
     var place = check.project(entry.lat, entry.lon);
@@ -153,15 +187,17 @@
   // ---- Overpass (live) ------------------------------------------------------------------
   function aroundFilter(check) {
     var radius = Math.round(check.radius);
-    if (check.kind === "circle") { return "(around:" + radius + "," + check.lat.toFixed(6) + "," + check.lon.toFixed(6) + ")"; }
+    if (check.kind === "circle") { return "(around:" + radius + "," + check.lat.toFixed(7) + "," + check.lon.toFixed(7) + ")"; }
     // Linestring form of `around` (Overpass API 0.7.55+): distance to the polyline.
     return "(around:" + radius + "," + check.vertices.map(function (vertex) { return vertex[0].toFixed(6) + "," + vertex[1].toFixed(6); }).join(",") + ")";
   }
   function buildQuery(categories, check) {
-    var filter = aroundFilter(check);
+    var filters = (check.areas || [check]).map(aroundFilter);
     var lines = ["[out:json][timeout:" + timeoutSeconds + "];", "("];
     categories.forEach(function (category) {
-      catalogue[category].selectors.forEach(function (selector) { lines.push("  nwr" + selector + filter + ";"); });
+      catalogue[category].selectors.forEach(function (selector) {
+        filters.forEach(function (filter) { lines.push("  nwr" + selector + filter + ";"); });
+      });
     });
     lines.push(");", "out center " + outputLimit + ";");
     return lines.join("\n");
@@ -212,8 +248,10 @@
     return "Live check failed: " + error.message + ". The Overpass server may be busy: try again in a minute.";
   }
   // One request with its own time limit; an HTTP error carries its status.
-  function requestOnce(query, endpoint, limitSeconds) {
+  function requestOnce(query, endpoint, operation, limitSeconds) {
+    if (operation.cancelled) { return Promise.reject(new Error("cancelled")); }
     var abort = new AbortController();
+    operation.abort = function () { abort.abort(); };
     var fetchTimeout = setTimeout(function () { abort.abort(); }, (limitSeconds || timeoutSeconds + 10) * 1000);
     return fetch(endpoint, {
       method: "POST",
@@ -241,35 +279,45 @@
   // (HTTP 406 or a CORS/network error), otherwise at the same server after RETRY_DELAY_SECONDS
   // when it is busy (HTTP 504/429). The fallback's own failure ends the check.
   // notify(kind): "fallback" or "retry", for the status line.
-  function fetchLive(check, categories, notify) {
+  function fetchLive(check, categories, operation, notify) {
     var query = buildQuery(categories, check);
     var usedFallback = false;
-    return requestOnce(query, online.overpass_endpoint).catch(function (error) {
+    return requestOnce(query, online.overpass_endpoint, operation).catch(function (error) {
+      if (operation.cancelled) { throw error; }
       if (fallbackAllowed(error)) {
         usedFallback = true;
         notify("fallback");
-        return requestOnce(query, fallbackEndpoint, FALLBACK_TIMEOUT_SECONDS).catch(function (fallbackError) {
+        return requestOnce(query, fallbackEndpoint, operation, FALLBACK_TIMEOUT_SECONDS).catch(function (fallbackError) {
           fallbackError.fallbackFailed = true;
           throw fallbackError;
         });
       }
       if (!BUSY_STATUSES[error.status]) { throw error; }
       notify("retry");
-      return new Promise(function (resolve) { setTimeout(resolve, RETRY_DELAY_SECONDS * 1000); }).then(function () { return requestOnce(query, online.overpass_endpoint); });
+      return new Promise(function (resolve, reject) {
+        var retry = setTimeout(resolve, RETRY_DELAY_SECONDS * 1000);
+        operation.abort = function () { clearTimeout(retry); reject(error); };
+      }).then(function () { return requestOnce(query, online.overpass_endpoint, operation); });
     }).then(function (result) {
-      if (!Array.isArray(result.elements)) { throw new Error("unexpected response shape"); }
+      if (!result || !Array.isArray(result.elements)) { throw new Error("unexpected response shape"); }
       var entries = [], malformed = 0;
       result.elements.slice(0, outputLimit).forEach(function (item) {
-        var tags = item.tags || {};
-        var category = classify(tags, categories);
-        if (!category) { return; }
-        var position = item.lat !== undefined ? item : item.center;
-        if (!position || !isFinite(Number(position.lat)) || !isFinite(Number(position.lon))) {
+        if (!item || !["node", "way", "relation"].includes(item.type) || !Number.isSafeInteger(item.id) || item.id < 1) {
           malformed += 1;
           return;
         }
-        entries.push({ category: category, name: typeof tags.name === "string" ? tags.name : null, lat: Number(position.lat), lon: Number(position.lon),
-          osm_type: String(item.type), osm_id: item.id, tags: tags });
+        var tags = item.tags;
+        if (!tags || typeof tags !== "object" || Array.isArray(tags)) { malformed += 1; return; }
+        var category = classify(tags, categories);
+        if (!category) { return; }
+        var position = item.lat !== undefined ? item : item.center;
+        if (!position || !Number.isFinite(position.lat) || Math.abs(position.lat) > 90 ||
+            !Number.isFinite(position.lon) || Math.abs(position.lon) > 180) {
+          malformed += 1;
+          return;
+        }
+        entries.push({ category: category, name: typeof tags.name === "string" ? tags.name : null, lat: position.lat, lon: position.lon,
+          osm_type: item.type, osm_id: item.id, tags: tags });
       });
       return { entries: entries, malformed: malformed, truncated: result.elements.length >= outputLimit,
         remark: typeof result.remark === "string" && result.remark ? result.remark : null,
@@ -287,12 +335,16 @@
   // lines (ways/relations) whose centre lies up to the generation radius outside are kept and
   // marked, because their edge may reach inside (only a live answer tests the geometry).
   function embeddedWithin(check, categories) {
-    var found = [];
+    var found = [], seen = new Set();
     embeddedEntries.forEach(function (entry) {
       if (categories.indexOf(entry.category) < 0) { return; }
       var measured = measure(check, { category: entry.category, name: entry.name, lat: entry.lat, lon: entry.lon, osm_type: entry.osm_type, osm_id: entry.osm_id, tags: entry.tags, origin: "embedded" });
-      var extended = measured.osm_type !== "node" && measured.distance <= check.radius + embeddedRadius;
-      if (measured.distance <= check.radius || extended) { found.push(measured); }
+      var extended = !check.record && check.kind !== "points" && measured.osm_type !== "node" && measured.distance <= check.radius + embeddedRadius;
+      var key = osmKey(entry);
+      if ((measured.distance <= check.radius || extended) && !seen.has(key)) {
+        seen.add(key);
+        found.push(measured);
+      }
     });
     return found;
   }
@@ -309,122 +361,138 @@
     embedded.forEach(function (entry) { byKey[osmKey(entry)] = entry; });
     var liveOnly = [];
     liveEntries.forEach(function (entry) {
-      var known = byKey[osmKey(entry)];
+      measure(check, entry);
+      if ((check.record || check.kind === "points" || entry.osm_type === "node") && entry.distance > check.radius) { return; }
+      var key = osmKey(entry);
+      var known = byKey[key];
+      if (known && known.origin === "live") { return; }
       if (known) {
         known.origin = "embedded + live";
         return;
       }
       entry.origin = "live";
-      liveOnly.push(measure(check, entry));
+      byKey[key] = entry;
+      liveOnly.push(entry);
     });
     return embedded.filter(function (entry) { return entry.origin === "embedded + live" || entry.distance <= check.radius; }).concat(liveOnly);
   }
 
   var currentCheck = null;
   var answer = null;
-  var running = false;
+  var pending = null;
+
+  function cancelRequest() {
+    if (pending) {
+      pending.cancelled = true;
+      if (pending.abort) { pending.abort(); }
+      pending = null;
+    }
+    runButton.disabled = false;
+  }
 
   function checkedCategories() {
     return G.activePlaceCategories().filter(function (category) { return catalogue[category]; });
   }
   function describeCheck(check) {
+    if (check.kind === "points") {
+      return check.label + " · " + G.formatDistance(check.radius) + " around each of " + check.points.length + " shown points";
+    }
     return check.kind === "circle"
       ? check.label + " · " + G.formatDistance(check.radius) + " around " + check.lat.toFixed(5) + ", " + check.lon.toFixed(5)
       : check.label + " · corridor ± " + G.formatDistance(check.radius) + " along " + check.points.length + " shown reports (" + check.vertices.length + " vertices)";
   }
 
-  function run(check) {
+  function run(check, requestAreas) {
+    cancelRequest();
+    stopPicking();
+    clearResults();
     currentCheck = check;
+    G.preparePlaceCategories();
+    G.setEmbeddedPlacesVisible([]);
     targetLine.textContent = describeCheck(check);
+    byId("surroundings-controls").hidden = false;
+    onlineButton.hidden = true;
     drawOutline(check);
+    if (!requestAreas) { focusCheck(check); }
     var categories = checkedCategories();
     if (!categories.length) {
-      status.textContent = "Choose a profile or tick categories, then press Check.";
+      status.textContent = "Choose a profile or tick categories, then check again.";
       return;
     }
-    // Route samples a quarter corridor apart, so no piece between two anchor circles slips through.
-    var samples = check.kind === "circle" ? [[check.lat, check.lon]] : densified(check.points.map(function (point) { return [point.lat, point.lon]; }), check.radius / 4);
-    var queryTime = new Date().toISOString();
-    var profile = G.placeProfileLabel();
-    if (answerableOffline(samples, check.radius, categories)) {
-      finish({ check: check, categories: categories, profile: profile, queryTime: queryTime, from: "embedded", skipped: [], notes: [],
-        entries: markCentreOutside(check, embeddedWithin(check, categories)) });
-      return;
+    var reason = coverageGap(check, categories);
+    var base = { check: check, categories: categories, profile: G.placeProfileLabel(), queryTime: new Date().toISOString() };
+    function local(note, failed) {
+      finish(L.extend({}, base, { from: "embedded", failed: !!failed, skipped: [], notes: note ? [note] : [],
+        entries: markCentreOutside(check, embeddedWithin(check, categories)) }));
     }
-    var inside = insideEmbeddedCircles(samples, check.radius, categories);
-    var reason = !anchors.length ? "no embedded places in this project"
-      : !categories.every(function (category) { return queriedAtGeneration.indexOf(category) >= 0; }) ? "not all chosen categories were queried at generation"
-      : inside ? "the generation query was cut off"
-      : "the area is not inside the circles queried at generation";
-    if (!liveAvailable && inside) {
-      finish({ check: check, categories: categories, profile: profile, queryTime: queryTime, from: "embedded", skipped: [], notes: [INCOMPLETE_NOTE],
-        entries: markCentreOutside(check, embeddedWithin(check, categories)) });
-      return;
+    if (!reason) { local(""); return; }
+    var partial = "Partial coverage (" + reason + ").";
+    if (!liveAvailable) { local(partial + " Online checks are off."); return; }
+
+    // Only an explicit second click may send a set of source locations.
+    if (check.kind === "points") {
+      check.areas = pointAreas(check.points, check.radius, categories);
+      if (!check.areas) {
+        local(partial + " More than 10 search areas. Narrow the time filter or check an individual point online.");
+        return;
+      }
+      onlineButton.textContent = "Check online (" + check.areas.length + (check.areas.length === 1 ? " area)" : " areas)");
+      onlineButton.hidden = !!requestAreas;
+      if (!requestAreas) { local(partial); return; }
     }
-    if (!liveAvailable) {
-      clearResults();
-      status.textContent = "Cannot be answered offline (" + reason + "), and online services are off.";
-      return;
-    }
-    // Dense categories flood large areas: the catalogue caps the radius per category; a corridor
-    // is compared by area (length × 2 × width against the circle of the category's radius).
     var skipped = categories.filter(function (category) {
       var limit = catalogue[category].max_radius_m;
+      if (check.kind === "points") { return check.areas.some(function (area) { return area.radius > limit; }); }
       return check.kind === "circle" ? limit < check.radius : check.length * 2 * check.radius > Math.PI * limit * limit;
     });
     var liveCategories = categories.filter(function (category) { return skipped.indexOf(category) < 0; });
-    var skippedNote = skipped.length ? " (skipped at this radius: " + labelsOf(skipped) + ")" : "";
     if (!liveCategories.length) {
-      var embeddedOnly = embeddedWithin(check, skipped);
-      embeddedOnly.forEach(function (entry) { entry.origin = "embedded only (skipped live at this radius)"; });
-      finish({ check: check, categories: categories, profile: profile, queryTime: queryTime, from: "embedded", skipped: skipped,
-        notes: ["no category can be checked live at this " + (check.kind === "circle" ? "radius" : "corridor size") + "; reduce it"].concat(generationIncomplete ? [INCOMPLETE_NOTE] : []),
-        entries: markCentreOutside(check, embeddedOnly) });
+      local(partial + " Area too large for these categories. Reduce the radius or corridor.");
       return;
     }
-    running = true;
-    runButton.disabled = routeButton.disabled = true;
-    status.textContent = "Querying Overpass (" + reason + ")…" + skippedNote;
-    fetchLive(check, liveCategories, function (kind) {
+    var operation = pending = { cancelled: false };
+    runButton.disabled = true;
+    status.textContent = "Querying Overpass (" + reason + ")…";
+    fetchLive(check, liveCategories, operation, function (kind) {
       status.textContent = kind === "fallback"
-        ? hostOf(online.overpass_endpoint) + " refuses maps opened from disk: asking the fallback " + hostOf(fallbackEndpoint) + " once (waiting up to " + FALLBACK_TIMEOUT_SECONDS + " s)…" + skippedNote
-        : "Overpass busy, retrying once in " + RETRY_DELAY_SECONDS + " s…" + skippedNote;
+        ? "Asking fallback " + hostOf(fallbackEndpoint) + " once…"
+        : "Overpass busy, retrying once in " + RETRY_DELAY_SECONDS + " s…";
     }).then(function (live) {
+      if (pending !== operation) { return; }
       var notes = [];
-      if (live.malformed) { notes.push(live.malformed + " malformed skipped"); }
-      if (live.truncated) { notes.push("answer cut at the output limit of " + outputLimit + ": reduce the radius or the categories"); }
-      // A runtime error remark (e.g. the server's time limit) means the answer is incomplete.
-      if (live.remark) { notes.push((/runtime error/i.test(live.remark) ? "INCOMPLETE answer, " : "") + "Overpass remark: " + live.remark); }
-      // The live corridor follows the simplified route; distances use every shown report.
+      if (live.malformed) { notes.push(live.malformed + " malformed records skipped"); }
+      if (live.truncated) { notes.push("output limit reached. Reduce the radius or categories"); }
+      if (live.remark) { notes.push("Overpass remark: " + live.remark); }
       if (check.kind === "route" && check.tolerance > check.radius / 2) {
-        notes.push("route simplified with ± " + Math.round(check.tolerance) + " m: the live corridor may miss places near sharp bends");
+        notes.push("route simplified with ± " + Math.round(check.tolerance) + " m. The corridor may miss places near bends");
       }
-      // Skipped categories keep their embedded hits, marked as such.
       var embeddedOnly = embeddedWithin(check, skipped);
       embeddedOnly.forEach(function (entry) { entry.origin = "embedded only (skipped live at this radius)"; });
-      if (embeddedOnly.length && generationIncomplete) { notes.push(INCOMPLETE_NOTE); }
-      finish({ check: check, categories: categories, profile: profile, queryTime: queryTime, from: "live", skipped: skipped, notes: notes, reason: reason,
-        endpoint: live.endpoint, usedFallback: live.usedFallback, entries: markCentreOutside(check, mergedEntries(check, liveCategories, live.entries).concat(embeddedOnly)) });
-    }).catch(function (error) {
-      status.textContent = error.name === "AbortError" && !error.fallbackFailed
-        ? "Live check timed out: no answer from Overpass within " + (timeoutSeconds + 10) + " s"
-        : refusalHint(error);
-    }).then(function () {
-      running = false;
+      var merged = mergedEntries(check, liveCategories, live.entries).concat(embeddedOnly);
+      finish(L.extend({}, base, { from: "live", skipped: skipped, notes: notes,
+        endpoint: live.endpoint, usedFallback: live.usedFallback, entries: markCentreOutside(check, merged) }));
+    }, function (error) {
+      if (pending !== operation) { return; }
+      local(partial + " " + (error.name === "AbortError" && !error.fallbackFailed ? "Overpass timed out." : refusalHint(error)), true);
+    }).finally(function () {
+      if (pending !== operation) { return; }
+      pending = null;
       runButton.disabled = false;
-      G.refreshGate(routeButton);
+      if (check.kind === "points") { onlineButton.hidden = false; }
     });
   }
 
   function finish(result) {
     answer = result;
     result.entries.sort(function (a, b) { return a.distance - b.distance; });
-    var origin = result.from === "embedded"
-      ? "answered from embedded data (see overpass_<stamp>.json), not recorded"
-      : "live from Overpass, " + answeredByText(result.endpoint, result.usedFallback) + ", not recorded; embedded places merged by OSM id";
-    status.textContent = (result.notes.indexOf(INCOMPLETE_NOTE) >= 0 ? INCOMPLETE_NOTE + " · " : "") + result.entries.length + " place(s) · " + origin +
-      (result.skipped.length ? " · skipped live by the density rule: " + labelsOf(result.skipped) : "") +
-      result.notes.filter(function (note) { return note !== INCOMPLETE_NOTE; }).map(function (note) { return " · " + note; }).join("");
+    var origin = result.from === "embedded" ? "embedded data" : answeredByText(result.endpoint, result.usedFallback);
+    result.partial = result.skipped.length > 0 || result.notes.length > 0;
+    var count = !result.entries.length && result.partial ? "No confirmed matches"
+      : result.entries.length + (result.entries.length === 1 ? " place" : " places");
+    status.textContent = count + " · " + origin +
+      (result.skipped.length ? " · skipped live: " + labelsOf(result.skipped) : "") +
+      (result.partial && result.from === "live" ? " · partial results" : "") +
+      result.notes.map(function (note) { return " · " + note; }).join("");
     render();
   }
 
@@ -435,6 +503,13 @@
     if (check.kind === "circle") {
       L.circle([check.lat, check.lon], L.extend({ radius: check.radius }, style)).addTo(outlineLayer);
       L.circleMarker([check.lat, check.lon], { radius: 6, color: LIVE_COLOUR, fillColor: "#ffffff", fillOpacity: 1, interactive: false }).addTo(outlineLayer);
+    } else if (check.kind === "points") {
+      // A dense trail must not turn into thousands of overlapping circles.
+      if (check.points.length <= 100) {
+        check.points.forEach(function (point) {
+          L.circle([point.lat, point.lon], L.extend({ radius: check.radius, fill: false, weight: 1 }, style)).addTo(outlineLayer);
+        });
+      }
     } else {
       L.polyline(check.vertices, { color: LIVE_COLOUR, dashArray: "4 6", weight: 2, interactive: false }).addTo(outlineLayer);
     }
@@ -445,14 +520,23 @@
     nearestBox.textContent = "";
     resultsBox.textContent = "";
     actionsRow.hidden = true;
+    byId("surroundings-summary").hidden = true;
     sortRow.hidden = true;
   }
   function styleOf(category) { return catalogue[category] || { emoji: "?", label: category }; }
   function directionText(entry) { return G.formatDistance(entry.distance) + " " + G.forecast.compassName(entry.bearing); }
-  function passedText(entry) { return entry.passed ? G.localText(entry.passed.local.slice(0, 16), entry.passed.off).slice(11) : "-"; }
+  function passedText(entry) {
+    if (!entry.passed) { return "-"; }
+    var p = entry.passed;
+    if (answer.check.kind === "points") {
+      return G.recordNoun(p.s) + " " + p.n + " · " + (p.local ? G.localText(p.local, p.off) : "undated");
+    }
+    return G.localText(p.local.slice(0, 16), p.off).slice(11);
+  }
   function passedSeconds(entry) { return entry.passed ? entry.passed.utcSeconds : -Infinity; }
   function whereText(check, entry) {
     var text = check.kind === "circle" ? directionText(entry) : G.formatDistance(entry.distance) + " from the route, passed " + passedText(entry);
+    if (check.kind === "points") { text = G.formatDistance(entry.distance) + " from " + passedText(entry); }
     return entry.centreOutside ? text + " (centre outside; edge may be closer)" : text;
   }
 
@@ -471,7 +555,7 @@
       line.appendChild(element("span", style.emoji, "place-emoji"));
       line.appendChild(element("span", hits.length
         ? "nearest " + style.label + ": " + whereText(check, hits[0]) + (hits[0].name ? " (" + hits[0].name + ")" : "") + " · " + hits.length + " in total"
-        : style.label + ": none within " + G.formatDistance(check.radius)));
+        : style.label + (answer.partial ? ": no known match (partial coverage)" : ": none within " + G.formatDistance(check.radius))));
       if (hits.length) {
         line.classList.add("clickable");
         line.addEventListener("click", function () { centreOn(hits[0]); });
@@ -482,7 +566,7 @@
     if (check.kind === "route" && sortSelect.value === "passed") {
       rows.sort(function (a, b) { return passedSeconds(a) < passedSeconds(b) ? -1 : passedSeconds(a) > passedSeconds(b) ? 1 : 0; });
     }
-    var headers = check.kind === "circle" ? ["", "Category", "Name", "Distance", "Direction", "Origin"] : ["", "Category", "Name", "Distance", "Passed", "Origin"];
+    var headers = check.kind === "circle" ? ["", "Category", "Name", "Distance", "Direction", "Origin"] : ["", "Category", "Name", "Distance", check.kind === "points" ? "Nearest point" : "Passed", "Origin"];
     var shown = rows.slice(0, LISTED_ROWS).map(function (entry) {
       var style = styleOf(entry.category);
       var distance = G.formatDistance(entry.distance) + (entry.centreOutside ? " (centre)" : "");
@@ -491,104 +575,284 @@
     });
     resultsBox.appendChild(G.table(headers, shown, function (row) { centreOn(row.entry); }));
     if (rows.length > LISTED_ROWS) { resultsBox.appendChild(element("p", "… " + (rows.length - LISTED_ROWS) + " more in the export.", "note")); }
-    // Live-only hits get their own badges; embedded ones show through the ticked category layers.
+    // The checked area, list, map and exports all use the same set of OSM ids.
     answer.entries.forEach(function (entry) {
-      if (entry.origin !== "live") { return; }
-      G.placeMarker({ name: entry.name, lat: entry.lat, lon: entry.lon, osm_type: entry.osm_type, osm_id: entry.osm_id, tags: entry.tags,
-        far_centre: entry.distance > 3 * check.radius }, entry.category, true).addTo(resultLayer);
+      G.placeMarker(L.extend({}, entry, { far_centre: entry.distance > 3 * check.radius }),
+        entry.category, entry.origin === "live").addTo(resultLayer);
     });
+    byId("surroundings-summary").hidden = false;
     actionsRow.hidden = false;
     sortRow.hidden = check.kind !== "route";
+    resultsBox.scrollTop = 0;
   }
-  function centreOn(entry) { map.setView([entry.lat, entry.lon], Math.max(map.getZoom(), 17)); }
+  // Reserve space for the result panel. Leave a suitable view alone and never
+  // move the map in response to a late network answer, sorting or scrolling.
+  function focusCheck(check) {
+    if (!placesWindow.offsetWidth || placesWindow.classList.contains("moved") ||
+        placesWindow.classList.contains("collapsed")) { return; }
+    var size = map.getSize(), right = placesWindow.offsetWidth + 40;
+    if (size.x - right < 200 || size.y < 140) { return; }
+    var bounds = L.latLngBounds([]);
+    (check.points || [check]).forEach(function (p) { bounds.extend([p.lat, p.lon]); });
+    // The radius also needs to fit, especially when zoomed into one record.
+    var sw = bounds.getSouthWest(), ne = bounds.getNorthEast();
+    bounds.extend(sw.toBounds(2 * check.radius));
+    bounds.extend(ne.toBounds(2 * check.radius));
+    var nw = map.latLngToContainerPoint(bounds.getNorthWest());
+    var se = map.latLngToContainerPoint(bounds.getSouthEast());
+    if (nw.x >= 40 && nw.y >= 40 && se.x <= size.x - right && se.y <= size.y - 40 &&
+        Math.max(se.x - nw.x, se.y - nw.y) >= 100) { return; }
+    map.fitBounds(bounds, { paddingTopLeft: [40, 40], paddingBottomRight: [right, 40],
+      maxZoom: Math.max(map.getZoom(), 17), animate: false });
+  }
+  function centreOn(entry) {
+    var width = map.getSize().x;
+    if (width < placesWindow.offsetWidth + 200 || placesWindow.classList.contains("moved")) {
+      G.setWindowCollapsed(placesWindow, true);
+    }
+    var padding = placesWindow.classList.contains("collapsed") ? 0 : placesWindow.offsetWidth + 12;
+    map.fitBounds([[entry.lat, entry.lon], [entry.lat, entry.lon]], {
+      maxZoom: Math.max(map.getZoom(), 17), paddingBottomRight: [padding, 0]
+    });
+  }
 
-  // ---- entry points -------------------------------------------------------------------
+  // ---- source, point and route selection -----------------------------------------------
+  var armed = false;
+  var undated = {};
+  function sourceId() { return Number(routeSourceSelect.value); }
+  function datedPoints() { return G.lastVisibleBySource[sourceId()] || []; }
+  function undatedPoints() { return undated[sourceId()] || []; }
+  function pointAtIndex() {
+    var index = Number(pointIndex.value) - 1;
+    var dated = datedPoints();
+    return index < dated.length ? dated[index] : undatedPoints()[index - dated.length];
+  }
+  function displayPoint() {
+    var p = pointAtIndex();
+    var count = datedPoints().length + undatedPoints().length;
+    singleButton.disabled = !p || !G.surroundingsAvailable;
+    pointsButton.disabled = !count || !G.surroundingsAvailable;
+    pointsButton.textContent = "All shown points (" + count + ")";
+    pointIndex.max = String(count || 1);
+    pointIndex.disabled = !count;
+    byId("surroundings-record").textContent = p
+      ? G.recordNounTitle(p.s) + " " + p.n + " · " + (p.local ? G.localText(p.local, p.off) : "undated") +
+        " · " + p.lat.toFixed(5) + ", " + p.lon.toFixed(5)
+      : count ? "Enter a point number from 1 to " + count + "." : "No points shown for this source.";
+  }
+  function selectRecord(record) {
+    var dated = datedPoints();
+    var index = dated.indexOf(record);
+    if (index < 0) {
+      index = undatedPoints().indexOf(record);
+      if (index >= 0) { index += dated.length; }
+    }
+    pointIndex.value = String(index < 0 ? 1 : index + 1);
+    displayPoint();
+  }
+  function fillSources() {
+    var chosen = routeSourceSelect.value;
+    var sources = G.visibleSources();
+    routeSourceSelect.textContent = "";
+    sources.forEach(function (source) {
+      var option = element("option", G.sourceLabel(source.id));
+      option.value = String(source.id);
+      routeSourceSelect.appendChild(option);
+    });
+    if (chosen && sources.some(function (s) { return s.id === Number(chosen); })) { routeSourceSelect.value = chosen; }
+    routeSourceSelect.disabled = !sources.length;
+    if (chosen !== routeSourceSelect.value) { pointIndex.value = "1"; }
+  }
+  function resetCheck(message) {
+    stopPicking();
+    cancelRequest();
+    clearResults();
+    outlineLayer.clearLayers();
+    currentCheck = null;
+    status.textContent = message || "";
+    targetLine.textContent = "Choose a source or click a point on the map.";
+    byId("surroundings-controls").hidden = true;
+    G.setEmbeddedPlacesVisible(message ? [] : G.activePlaceCategories());
+  }
+  function sameRecords(a, b) {
+    return a.length === b.length && a.every(function (point, i) { return point === b[i]; });
+  }
+  fillSources();
+  G.onSourcesChange(function () {
+    fillSources();
+    if (currentCheck && currentCheck.sourceId != null && !G.isSourceVisible(currentCheck.sourceId)) {
+      resetCheck("The checked source is hidden. Choose a visible source.");
+    }
+  });
+  G.onRender(function () {
+    undated = G.groupBySource(G.lastVisibleUndated);
+    var count = datedPoints().length + undatedPoints().length;
+    if (Number(pointIndex.value) > count) { pointIndex.value = "1"; }
+    displayPoint();
+    if (!currentCheck) { return; }
+    // Compare the actual records, not just row numbers. A KML placemark can
+    // hold several positions and the cursor can move a fixed-size time window.
+    var stale = currentCheck.kind === "route" ? !sameRecords(currentCheck.points, datedPoints())
+      : currentCheck.kind === "points" ? !sameRecords(currentCheck.points, datedPoints().concat(undatedPoints()))
+      : currentCheck.record && !datedPoints().includes(currentCheck.record) && !undatedPoints().includes(currentCheck.record);
+    if (stale) { resetCheck("Shown points changed. Check the new selection."); }
+    else if (currentCheck.record && currentCheck.record !== pointAtIndex()) { selectRecord(currentCheck.record); }
+  });
+  routeSourceSelect.addEventListener("change", function () {
+    var showPoints = currentCheck && currentCheck.kind === "points";
+    pointIndex.value = "1";
+    displayPoint();
+    if (showPoints && !pointsButton.disabled) { checkPoints(); }
+    else { resetCheck("Choose a point or check all shown points of this source."); }
+  });
+  pointIndex.addEventListener("input", function () {
+    displayPoint();
+    if (currentCheck && currentCheck.record && currentCheck.record !== pointAtIndex()) {
+      resetCheck("Point selection changed. Press Check point.");
+    }
+  });
   function openPlacesWindow() {
     var viewBox = byId("view-places");
     if (!viewBox.checked) {
       viewBox.checked = true;
       viewBox.dispatchEvent(new Event("change"));
     }
+    G.setWindowCollapsed(placesWindow, false);
+    G.bringWindowToFront(placesWindow);
+    placesWindow.scrollTop = 0;
   }
   function clampedRadius(value) { return Math.min(MAX_RADIUS_M, Math.max(MIN_RADIUS_M, Math.round(Number(value) || embeddedRadius))); }
+  function inputRadius() {
+    var radius = clampedRadius(radiusInput.value);
+    radiusInput.value = String(radius);
+    return radius;
+  }
 
-  // target: {label, lat, lon, radius, profile?} from a context action or the crystal ball.
   G.checkSurroundings = function (target) {
-    if (running) {
-      status.textContent = "A live check is still running: wait for its answer.";
-      return;
-    }
+    if (target.sourceId != null && !G.isSourceVisible(target.sourceId)) { return; }
     openPlacesWindow();
-    // Started from the crystal ball: its window folds to the title bar and Places comes to the front.
-    var placesWindow = byId("places-window");
     var crystalWindow = byId("crystal-window");
-    G.setWindowCollapsed(placesWindow, false);
-    placesWindow.classList.toggle("front", !!target.fromCrystalBall);
     if (target.fromCrystalBall && !crystalWindow.hidden) { G.setWindowCollapsed(crystalWindow, true); }
     if (target.profile) { G.applyPlaceProfile(target.profile); }
+    if (target.sourceId != null) {
+      routeSourceSelect.value = String(target.sourceId);
+      selectRecord(target.record);
+    }
     var radius = clampedRadius(target.radius);
     radiusInput.value = String(radius);
-    clearResults();
-    run({ kind: "circle", label: target.label + (radius < target.radius ? " (radius capped at " + G.formatDistance(MAX_RADIUS_M) + ")" : ""), lat: target.lat, lon: target.lon, radius: radius });
+    run({ kind: "circle", label: target.label + (radius < target.radius ? " (radius capped)" : ""),
+      lat: target.lat, lon: target.lon, radius: radius, record: target.record, sourceId: target.sourceId });
   };
-
+  function checkPoints() {
+    var points = datedPoints().concat(undatedPoints());
+    if (!points.length) { resetCheck("No points shown for this source."); return; }
+    var radius = inputRadius();
+    run({ kind: "points", label: G.sourceLabel(sourceId()), sourceId: sourceId(), points: points,
+      radius: radius, nearest: G.indexPlacePoints(points) });
+  }
+  pointsButton.addEventListener("click", checkPoints);
+  singleButton.addEventListener("click", function () {
+    var record = pointAtIndex();
+    if (record) { G.checkSurroundings(L.extend(G.recordTarget(record), { radius: inputRadius() })); }
+  });
+  onlineButton.addEventListener("click", function () {
+    if (currentCheck && currentCheck.kind === "points" && !pending) { run(currentCheck, true); }
+  });
   runButton.addEventListener("click", function () {
-    if (!currentCheck) {
-      status.textContent = "Choose a centre first: a \"Check surroundings\" popup action or \"Check a point on the map…\".";
-      return;
-    }
-    clearResults();
-    if (currentCheck.kind === "circle") {
-      // Every run works on its own copy: a later radius edit never changes a running check.
-      run(L.extend({}, currentCheck, { radius: clampedRadius(radiusInput.value) }));
-    } else {
-      checkRoute();
-    }
-  });
-  radiusInput.addEventListener("change", function () {
-    if (currentCheck && currentCheck.kind === "circle" && !running) {
-      currentCheck = L.extend({}, currentCheck, { radius: clampedRadius(radiusInput.value) });
-      targetLine.textContent = describeCheck(currentCheck);
-      drawOutline(currentCheck);
-    }
+    if (!currentCheck) { return; }
+    if (currentCheck.kind === "circle") { run(L.extend({}, currentCheck, { radius: inputRadius() })); }
+    else if (currentCheck.kind === "points") { checkPoints(); }
+    else { checkRoute(); }
   });
 
-  var armed = false;
-  pickButton.addEventListener("click", function () {
-    armed = true;
-    status.textContent = "Click on the map to set the centre.";
-  });
-  map.on("click", function (event) {
-    if (!armed || running) { return; }
-    armed = false;
+  // Editing controls never submits coordinates. Invalidate all old results,
+  // including pending requests and exports, before changing the outline.
+  function changed() {
+    if (!currentCheck) { G.setEmbeddedPlacesVisible(G.activePlaceCategories()); return; }
+    if (currentCheck.kind === "points") { checkPoints(); return; }
+    cancelRequest();
     clearResults();
-    run({ kind: "circle", label: "Map point", lat: event.latlng.lat, lon: event.latlng.lng, radius: clampedRadius(radiusInput.value) });
+    G.setEmbeddedPlacesVisible([]);
+    outlineLayer.clearLayers();
+    if (currentCheck.kind === "circle") {
+      currentCheck.radius = inputRadius();
+      drawOutline(currentCheck);
+    } else { currentCheck.radius = corridorWidth(); }
+    targetLine.textContent = describeCheck(currentCheck);
+    status.textContent = "Selection changed. Press Check again.";
+  }
+  G.placeSelectionChanged = changed;
+  radiusInput.addEventListener("change", function () { if (currentCheck && currentCheck.kind !== "route") { changed(); } });
+  corridorInput.addEventListener("change", function () { if (currentCheck && currentCheck.kind === "route") { changed(); } });
+  byId("surroundings-clear").addEventListener("click", function () { resetCheck(); });
+
+  function stopPicking() {
+    if (armed) { map.getContainer().removeEventListener("click", pickThroughOverlay, true); }
+    armed = false;
+    pickButton.setAttribute("aria-pressed", "false");
+    pickButton.textContent = "Pick on map…";
+  }
+  G.cancelPlacePick = function () { if (armed) { resetCheck("Point selection cancelled."); } };
+  pickButton.disabled = !G.surroundingsAvailable;
+  pickButton.addEventListener("click", function () {
+    if (armed) { G.cancelPlacePick(); return; }
+    if (G.speedToolActive) { status.textContent = "Close Speed before picking a point."; return; }
+    resetCheck("Click a point or the map. Escape cancels.");
+    armed = true;
+    map.closePopup();
+    map.getContainer().addEventListener("click", pickThroughOverlay, true);
+    pickButton.setAttribute("aria-pressed", "true");
+    pickButton.textContent = "Cancel pick";
   });
+  document.addEventListener("keydown", function (event) { if (event.key === "Escape") { G.cancelPlacePick(); } });
+  byId("speed-button").addEventListener("click", G.cancelPlacePick);
+  G.pickRecord = function (target) {
+    if (!armed) { return false; }
+    G.checkSurroundings(L.extend({}, target, { radius: inputRadius() }));
+    return true;
+  };
+  function pickPosition(latlng) {
+    G.checkSurroundings({ label: "Map point", lat: latlng.lat, lon: latlng.wrap().lng, radius: inputRadius() });
+  }
+  // Leaflet's canvas dispatches a click only to its topmost shape. During
+  // an explicit pick, resolve covered points before a stay, label or other
+  // overlay consumes that click. Controls and ordinary map clicks stay native.
+  function pickThroughOverlay(event) {
+    if (!armed || !event.target.closest(".leaflet-overlay-pane, .leaflet-marker-pane") ||
+        map.dragging.moved()) { return; }
+    event.stopPropagation();
+    var cursor = map.mouseEventToContainerPoint(event);
+    var selected = sourceId(), best = null, distance = 8;
+    function consider(p) {
+      var d = map.latLngToContainerPoint([p.lat, p.lon]).distanceTo(cursor);
+      if (d < distance || (d === distance && best && best.s !== selected && p.s === selected)) {
+        best = p;
+        distance = d;
+      }
+    }
+    if (G.pointLayerShown()) {
+      G.lastVisible.forEach(consider);
+      G.lastVisibleUndated.forEach(consider);
+    }
+    if (best) { G.pickRecord(G.recordTarget(best)); }
+    else { pickPosition(map.containerPointToLatLng(cursor)); }
+  }
+  map.on("click", function (event) { if (armed) { pickPosition(event.latlng); } });
 
   // ---- along the shown route of one source --------------------------------------------
-  function fillRouteSources() {
-    var chosen = routeSourceSelect.value;
-    routeSourceSelect.textContent = "";
-    G.visibleSources().forEach(function (source) {
-      var option = element("option", G.sourceLabel(source.id));
-      option.value = String(source.id);
-      routeSourceSelect.appendChild(option);
-    });
-    if (chosen && routeSourceSelect.querySelector('option[value="' + Number(chosen) + '"]')) { routeSourceSelect.value = chosen; }
-    routeSourceSelect.hidden = G.visibleSources().length < 2;
-  }
-  fillRouteSources();
-  G.onSourcesChange(fillRouteSources);
-
-  function checkRoute() {
-    var sourceId = Number(routeSourceSelect.value);
-    var points = G.lastVisibleBySource[sourceId] || [];
-    if (points.length < 2) {
-      status.textContent = "The shown route of this source has fewer than two reports.";
-      return;
-    }
+  function corridorWidth() {
     var width = Math.min(MAX_CORRIDOR_M, Math.max(10, Math.round(Number(corridorInput.value) || 100)));
     corridorInput.value = String(width);
+    return width;
+  }
+  function checkRoute() {
+    var id = sourceId();
+    var points = datedPoints();
+    if (points.length < 2 || !G.routeLayerShown()) {
+      resetCheck("Show the Route layer and choose a source with at least two dated points.");
+      return;
+    }
+    var width = corridorWidth();
     var project = projector(points[0].lat);
     var xy = points.map(function (point) { return project(point.lat, point.lon); });
     // Tolerance doubles from a quarter of the width until at most MAX_ROUTE_VERTICES remain.
@@ -600,28 +864,24 @@
     }
     var length = 0;
     for (var i = 1; i < points.length; i++) { length += G.haversineMetres(points[i - 1].lat, points[i - 1].lon, points[i].lat, points[i].lon); }
-    run({ kind: "route", label: "Route · " + G.sourceName(sourceId), sourceId: sourceId, points: points, xy: xy, project: project, radius: width, tolerance: tolerance, length: length,
+    run({ kind: "route", label: "Route · " + G.sourceName(id), sourceId: id, points: points, xy: xy, project: project, radius: width, tolerance: tolerance, length: length,
       vertices: kept.map(function (index) { return [points[index].lat, points[index].lon]; }) });
   }
-  routeButton.addEventListener("click", function () {
-    if (running) { return; }
-    clearResults();
-    checkRoute();
-  });
+  routeButton.addEventListener("click", checkRoute);
   sortSelect.addEventListener("change", function () { if (answer) { render(); } });
-  byId("surroundings-clear").addEventListener("click", function () {
-    clearResults();
-    outlineLayer.clearLayers();
-    currentCheck = null;
-    status.textContent = "";
-    targetLine.textContent = "No centre chosen.";
-  });
 
   // ---- derived exports ------------------------------------------------------------------
   function checkMetadata() {
     var check = answer.check;
     return {
-      check: check.kind === "circle" ? "circle" : "route corridor",
+      check: check.kind === "route" ? "route corridor" : check.kind,
+      source_id: check.sourceId == null ? null : check.sourceId,
+      source_name: check.sourceId == null ? null : G.sourceName(check.sourceId),
+      point_count: check.points ? check.points.length : 1,
+      checked_record: check.record ? check.record.n : null,
+      partial: answer.partial,
+      notes: answer.notes.join(" · "),
+      skipped_live: answer.skipped.join(" "),
       centre_lat: check.kind === "circle" ? check.lat : null,
       centre_lon: check.kind === "circle" ? check.lon : null,
       radius_m: check.radius,
@@ -630,9 +890,17 @@
       profile: answer.profile,
       categories: answer.categories.join(" "),
       query_time_utc: answer.queryTime,
-      answered_from: answer.from === "embedded" ? "embedded data (overpass_<stamp>.json)" : "live Overpass",
-      endpoint: answer.from === "embedded" ? "none (no request)" : answer.endpoint,
+      answered_from: answer.from === "live" ? "live Overpass" : succeeded ? "embedded data (overpass_<stamp>.json)" : "no saved coverage",
+      endpoint: answer.from === "live" ? answer.endpoint : answer.failed ? "live check failed" : "none (no request)",
       recorded: "not recorded"
+    };
+  }
+  function referencePoint(entry) {
+    var p = entry.passed || answer.check.record;
+    return {
+      nearest_record: p ? p.n : null,
+      nearest_lat: p ? p.lat : null, nearest_lon: p ? p.lon : null,
+      passed_local: p && p.local ? G.localIso(p.local, p.off) : null
     };
   }
   byId("surroundings-export-csv").addEventListener("click", function () {
@@ -640,14 +908,19 @@
     var metadata = checkMetadata();
     var metadataKeys = Object.keys(metadata);
     var header = metadataKeys.concat(["category", "category_label", "name", "osm_type", "osm_id", "latitude", "longitude", "distance_m", "bearing_deg", "direction",
-      "centre_outside", "passed_local", "origin"]);
+      "centre_outside", "passed_local", "origin", "nearest_record", "nearest_lat", "nearest_lon"]);
     var entries = answer.entries.length ? answer.entries : [null];
     var rows = entries.map(function (entry) {
       var cells = metadataKeys.map(function (key) { return metadata[key]; });
-      cells = cells.concat(entry === null ? ["", "", "(no results)", "", "", "", "", "", "", "", "", "", ""] : [
-        entry.category, styleOf(entry.category).label, entry.name, entry.osm_type, entry.osm_id, entry.lat, entry.lon, Math.round(entry.distance),
-        entry.bearing === undefined ? "" : Math.round(entry.bearing), entry.bearing === undefined ? "" : G.forecast.compassName(entry.bearing),
-        entry.centreOutside ? "yes" : "no", entry.passed ? G.localIso(entry.passed.local, entry.passed.off) : "", entry.origin]);
+      var p = referencePoint(entry || {});
+      cells = cells.concat([
+        entry && entry.category, entry && styleOf(entry.category).label, entry ? entry.name : answer.partial ? "(no confirmed matches)" : "(no results)",
+        entry && entry.osm_type, entry && entry.osm_id, entry && entry.lat, entry && entry.lon,
+        entry && Math.round(entry.distance), entry && entry.bearing !== undefined ? Math.round(entry.bearing) : "",
+        entry && entry.bearing !== undefined ? G.forecast.compassName(entry.bearing) : "",
+        entry ? (entry.centreOutside ? "yes" : "no") : "", p.passed_local, entry && entry.origin,
+        p.nearest_record, p.nearest_lat, p.nearest_lon
+      ]);
       return cells.map(G.csvCell).join(",");
     });
     G.downloadBlob(G.derivedName("csv", "surroundings"), new Blob(["﻿" + [header.join(",")].concat(rows).join("\r\n") + "\r\n"], { type: "text/csv;charset=utf-8" }));
@@ -658,20 +931,27 @@
     var check = answer.check;
     var features = answer.entries.map(function (entry) {
       return { type: "Feature", geometry: { type: "Point", coordinates: [entry.lon, entry.lat] },
-        properties: { category: entry.category, category_label: styleOf(entry.category).label, name: entry.name, osm_type: entry.osm_type, osm_id: entry.osm_id,
+        properties: L.extend(referencePoint(entry), { category: entry.category, category_label: styleOf(entry.category).label, name: entry.name, osm_type: entry.osm_type, osm_id: entry.osm_id,
           distance_m: Math.round(entry.distance), bearing_deg: entry.bearing === undefined ? null : Math.round(entry.bearing),
-          centre_outside: !!entry.centreOutside, passed_local: entry.passed ? G.localIso(entry.passed.local, entry.passed.off) : null, origin: entry.origin } };
+          centre_outside: !!entry.centreOutside, origin: entry.origin }) };
     });
-    features.push(check.kind === "circle"
+    if (check.kind === "points") {
+      features.push({ type: "Feature", geometry: { type: "MultiPoint",
+        coordinates: check.points.map(function (p) { return [p.lon, p.lat]; }) },
+        properties: { role: "checked points", source_id: check.sourceId, radius_m: check.radius } });
+    } else {
+      features.push(check.kind === "circle"
       ? { type: "Feature", geometry: { type: "Point", coordinates: [check.lon, check.lat] }, properties: { role: "checked centre", radius_m: check.radius } }
       : { type: "Feature", geometry: { type: "LineString", coordinates: check.vertices.map(function (vertex) { return [vertex[1], vertex[0]]; }) },
           properties: { role: "checked corridor (simplified route)", corridor_m: check.radius, simplification_m: Math.round(check.tolerance) } });
+    }
     var collection = { type: "FeatureCollection", features: features,
       properties: { derived: true, project: payload.project, surroundings: checkMetadata(), view: G.filterDescription() } };
     G.downloadBlob(G.derivedName("geojson", "surroundings"), new Blob([JSON.stringify(collection)], { type: "application/geo+json" }));
   });
 
-  status.textContent = liveAvailable
-    ? (anchors.length ? "" : "No embedded places: every check asks Overpass live (not recorded).")
-    : (anchors.length ? "Online services are off: only checks inside the circles queried at generation can be answered." : "Online services are off and no places are embedded: this map cannot check surroundings.");
+  status.textContent = !G.surroundingsAvailable
+    ? "No places embedded. Live checks are disabled in this map."
+    : liveAvailable ? "All shown points starts locally. Single-point and route checks may query Overpass."
+    : "Offline. Only embedded places are available.";
 })();

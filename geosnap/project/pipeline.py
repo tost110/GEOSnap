@@ -318,6 +318,7 @@ class OnlineRunSummary:
     overpass_query: str | None = None
     overpass_remark: str | None = None
     overpass_truncated: bool = False
+    overpass_malformed: int = 0
     # Filled only when a request was sent (queried) or the density rule dropped a category.
     overpass_queried_categories: list[str] = field(default_factory=list)
     overpass_skipped_categories: list[str] = field(default_factory=list)
@@ -873,7 +874,12 @@ def _execute(
         thinning_stride=stride,
         online_enabled=online.enabled,
         overpass_endpoint=online.overpass_browser_endpoint or online.overpass_endpoint,
+        overpass_configured_categories=tuple(online.overpass_categories) if online.enabled else (),
         overpass_categories=tuple(result.online.overpass_queried_categories),
+        overpass_succeeded=(
+            result.online.overpass_query is not None and result.online.overpass_error is None
+        ),
+        overpass_malformed=result.online.overpass_malformed,
         overpass_skipped_categories=tuple(result.online.overpass_skipped_categories),
         overpass_truncated=result.online.overpass_truncated,
         overpass_remark=result.online.overpass_remark,
@@ -1408,6 +1414,7 @@ def _query_online_services(
                 summary.overpass_places = sum(len(entries) for entries in places.values())
                 summary.overpass_remark = overpass.remark
                 summary.overpass_truncated = overpass.truncated
+                summary.overpass_malformed = overpass.malformed
                 if overpass.remark:
                     logger.warning("Overpass remark: %s", overpass.remark)
                 if overpass.truncated:
@@ -1666,6 +1673,7 @@ def _metadata_document(
                 "query": result.online.overpass_query,
                 "remark": result.online.overpass_remark,
                 "truncated": result.online.overpass_truncated,
+                "malformed": result.online.overpass_malformed,
                 "skipped_categories": list(result.online.overpass_skipped_categories),
             },
         },

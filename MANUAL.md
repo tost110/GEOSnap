@@ -95,6 +95,7 @@ The switch *Remove duplicates from the map* hides repeated reports of the same p
 
 - *Which device was where, and were two of them there at the same time?* Open **View → Matrix** ([The presence matrix](#the-presence-matrix)). Click a cell to jump to the place and the time of the visit.
 - *How fast must the device have travelled between these two points?* Click **Speed** and pick the two records ([The speed tool](#the-speed-tool)).
+- *Which places were near the reports of one device?* Open **View → Places**, choose the **Source** and click **All shown points** ([Places nearby with Overpass](#places-nearby-with-overpass)).
 - *Where is the device likely to be now, or at a given time?* Click **Crystal**, choose the source and the reference time ([The crystal ball](#the-crystal-ball)). From the result you can check the surroundings of the most likely places, for example for water, railway lines or shelters ([Places nearby with Overpass](#places-nearby-with-overpass)).
 
 **9. Keep what matters.** **Record search area** and **Record calculation** write the crystal ball estimate or the speed calculation into the project folder, with hashes and a printable sheet. Everything else you do in the map, such as filters and exports, is not recorded.
@@ -610,16 +611,43 @@ Apart from that one export, no phone location histories were available for valid
 Knowing what lies around a position often matters as much as the position itself: a river, a railway line, a station, a hospital, a shelter. GEOSnap gets this from OpenStreetMap through the Overpass API, in two ways.
 
 ### Embedded places, fetched when the project is generated
-While generating the project, GEOSnap asks Overpass for places around the most telling positions: for each source the last known position first, then the longest stays, taking the sources in turn, up to 10 centres in all. The radius is `overpass_radius_m` (250 m). The answer is embedded in the map and saved unchanged as `overpass_<stamp>.json`, with its hash in the manifest.
+When online services are enabled, GEOSnap selects up to ten search centres across the project. It takes the sources in turn, starting with their last known positions and then their longest stays. It skips a centre less than half the search radius from one already selected. The radius is `overpass_radius_m` (250 m by default). The map includes the places found. GEOSnap saves the original answer as `overpass_<stamp>.json` and lists its hash in the manifest.
 
 The places come from a catalogue of 31 categories in 10 groups, from health and transport to water, nature and hazards. The **Places** window in the map lists them with their symbols; tick the categories you want to see. `overpass_categories` in `config.toml` chooses which categories are fetched; by default, 8 rarely needed ones are left out (such as parking, restaurants and places of worship). Each category has a density class with a largest radius (20 km for sparse, 5 km for medium, 2 km for dense categories). A category is skipped, with a note, when the search radius is larger, so a large radius cannot pull in every bus stop of a city.
 
 ### Checking the surroundings from the map
-**Check surroundings** is offered in the popup of a point, a stay, a case place, a last known position, an encounter, a crystal ball place or a ring label. It lists the places of the ticked categories around that centre, sorted by distance, with the nearest hit per category at the top ("nearest Water: 180 m NW"). **Check a point on the map…** takes the next click on the map, and **Check along the shown route** checks a corridor (100 m by default, at most 500 m) along the route of one source; the list is sorted by distance, or by the time the route passed if you choose that under *Sort*.
 
-Profiles preselect useful sets of categories: *Hazards* (water, railway lines, bridges, cliffs and quarries, forest, parks), *Shelter and help*, *Onward travel* and *Recorded traces*. The ticks stay changeable.
+1. Open **View → Places** and choose a visible **Source**. Set **Radius** between 50 and 20,000 m.
+2. Choose a **Profile** (*Hazards*, *Shelter and help*, *Onward travel* or *Recorded traces*) or tick individual **Categories**. If you leave the selection untouched, the first check uses the categories queried at generation, falling back to the configured categories and then to those with saved places. **None** keeps the selection empty until you choose categories again.
+3. Click **All shown points**. This searches the saved places locally. Each match must have its centre within the radius of at least one shown record of this source. **Nearest point** identifies the closest record, including its time when available. For example, a station halfway between two reports 2 km apart falls outside a 250 m search around those two points.
+4. Change **Source** to repeat the local check for another device. Adjusting the radius or categories also repeats this local check. **Clear** removes the check and restores all embedded places of the ticked categories.
 
-A check is answered **offline first**: if the circle lies inside an area queried at generation and all ticked categories were fetched then, the map answers from the embedded places without any request. Otherwise the browser asks Overpass live. Embedded and live results are merged, and the list says where each hit came from. The list can be exported as CSV or GeoJSON, as a `_derived` file.
+The count reflects the records available on the map after thinning and filtering. The time filter and cursor affect dated records. Undated records remain available if they pass the accuracy filter. When more than 100 points are checked, GEOSnap omits the circle outlines to keep the map readable. The search still uses all shown points. Hiding the checked source or filtering out a checked record clears stale results and exports.
+
+#### Checking a single point or a route
+
+- **Check point** uses the position selected by **Point**, even if another marker covers it. The list starts at 1, with dated records in time order followed by undated records. Check the original record number, time and coordinates shown below the field.
+- **Pick on map…** takes the next point or map click as the centre. Press **Esc** to cancel. Close **Speed** before picking.
+- **Check surroundings** in a map popup uses the selected point, stay, case place, last known position, encounter or crystal ball location. The proposed radius takes account of the target's extent, such as a point's uncertainty radius, and starts at least at the project radius.
+- **Along route** includes the space between fixes. Turn on **Layers → Route** and choose a source with at least two shown dated records. The corridor extends 10–500 m on either side (100 m by default). The live query uses a simplified line of at most 100 vertices, which can miss places near bends. The distance shown uses all displayed route segments. **Sort → by time passed** uses the time of the nearest report.
+
+For these checks, changing categories, radius or corridor width clears the previous result. Press **Check again** to repeat the check. To check a different record, select its number and press **Check point**.
+
+#### Coverage and online checks
+
+A successful search that returned no places still provides coverage. For a full local answer, the saved search must cover the selected categories and each check circle. For a route, each segment and its corridor must fit within a saved circle. **Partial coverage** means some areas or categories may be missing, or the saved response was incomplete. If a live request fails or online services are off, the map still shows any matching saved places.
+
+**All shown points** only sends locations when you choose **Check online**. This option appears when the saved search is insufficient, live checks are available and the uncovered points fit into at most ten search circles. GEOSnap combines nearby circles for the request and filters the answer against the original points and radius. If more circles are needed, narrow the time range or check individual points. **Single-point and route checks can send a live request immediately** when the saved search is insufficient.
+
+The category limits also apply to combined circles. For a route GEOSnap compares its length times the full corridor width with the area of a circle at the category limit. Check the status for skipped categories, malformed results and the 2,000-element Overpass limit. Reducing the radius, corridor width or number of categories can help.
+
+#### Reading and exporting results
+
+The map displays the matches for the current check. Click a row to centre the map or open **Nearest by category** for the nearest place and count in each category. Results start in distance order. The **Origin** column distinguishes saved and live hits. GEOSnap combines matches by OpenStreetMap object type and ID. A dashed badge indicates a live-only hit.
+
+Distances refer to the centre of a feature. For **Check point** and **All shown points**, only centres inside a record’s radius qualify. For a route or a map location without a selected record, a line or area may be listed with its centre outside the search area because its edge could be closer.
+
+The table displays up to 200 rows. **CSV** and **GeoJSON** include all matches, the source and nearest record where applicable, search settings, origin and coverage notes. The GeoJSON for **All shown points** also contains the checked coordinates as a `MultiPoint`. Treat these downloads as sensitive. Save the `_derived` files outside the verified project folder. Import CSV columns as text.
 
 ### Choosing the server
 Three settings in the `[online]` section decide where the requests go:
@@ -638,7 +666,7 @@ Any Overpass instance reachable over HTTPS can be used, including one you host y
 During a live check, a busy main server (HTTP 429 or 504) is asked once more after a short wait.
 
 > [!WARNING]
-> Live checks are a view, not evidence: they are not recorded, and OpenStreetMap is incomplete, so a missing place proves nothing. Every live check sends the checked centre and radius, or the simplified route, to the Overpass operator. If that is not acceptable, switch online services off (see [Online services and privacy](#online-services-and-privacy)); the embedded places then remain the only source.
+> Every live check discloses the search circles or the simplified route and corridor width to the operator. GEOSnap does not record these browser requests in the project. OpenStreetMap may be incomplete, and proximity alone cannot establish a visit. See [Online services and privacy](#online-services-and-privacy) before using sensitive locations.
 
 ## Recording results from the map
 Most of what you do in the map is a view and leaves no trace. Two results can be recorded into the project, because they are often worth passing on: a crystal ball estimate (**Record search area**) and a speed calculation (**Record calculation**).
@@ -726,14 +754,14 @@ With the default settings, GEOSnap uses these services:
 |---|---|---|
 | Map tiles | your IP address and the map area you look at | whenever the map is opened or moved in the browser |
 | Overpass, at generation | the last positions and stay centres of the sources | once, while the project is generated |
-| Overpass, live | the checked centre and radius, or the simplified route | when a check cannot be answered from the embedded places |
+| Overpass, live | search centres, radii and categories, or a simplified route and corridor width | when saved coverage is insufficient for a single point or route, or on **Check online** for all shown points |
 | Nominatim | the last positions and stay centres, for their addresses | while the project is generated, up to 25 lookups |
 | Nominatim search | the address of each case place entered without coordinates | while the project is generated |
 
 The report and `metadata.json` list every service used during generation, with its endpoint and requests, and the raw answers are kept in the project. What the map requests later in the browser (tiles, live checks) is not recorded.
 
 > [!WARNING]
-> If the data must not leave your computer, set `enabled = false` in the `[online]` section of `config.toml`. GEOSnap then sends nothing at all: no tiles, no Overpass, no Nominatim. The map works fully offline, just without an online background map (your own local tiles still work) and without places nearby.
+> To keep data on your computer, set `enabled = false` in the `[online]` section of `config.toml` **before generating the project**. GEOSnap then skips online tiles, Overpass and Nominatim. Local tiles still work. A map generated this way contains no Overpass places. Previously generated maps retain their own online settings.
 
 ## Configuration
 `config.toml` next to the executable is created on the first start, and every key is explained in the file. An invalid value prevents the start with a message that names the key. The settings you are most likely to change:

@@ -164,6 +164,11 @@ class MapRenderContext:
     steps_by_source: Mapping[int, SourceSteps] = field(default_factory=dict)
     # Distinct local dates with dated records over all sources.
     days_with_data: int = 0
+    # A source without analysable points still has the configured categories
+    # available for deliberate checks in the browser.
+    overpass_configured_categories: tuple[str, ...] = ()
+    overpass_succeeded: bool | None = None
+    overpass_malformed: int = 0
 
 
 def resolve_tile_layer(
@@ -570,7 +575,10 @@ def iter_map_html(
             "enabled": context.online_enabled,
             "overpass_endpoint": overpass_for_browser,
             "overpass_radius_m": context.overpass_radius_m,
+            "overpass_configured_categories": list(context.overpass_configured_categories),
             "overpass_categories": list(context.overpass_categories),
+            "overpass_succeeded": context.overpass_succeeded,
+            "overpass_malformed": context.overpass_malformed,
             "overpass_skipped_categories": list(context.overpass_skipped_categories),
             "overpass_truncated": context.overpass_truncated,
             "overpass_remark": context.overpass_remark,

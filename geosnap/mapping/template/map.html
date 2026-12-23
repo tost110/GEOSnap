@@ -102,27 +102,36 @@ __MAP_CSS__
       <div class="window-title"><strong>Places</strong><button type="button" class="window-close" id="places-close" data-tip="Close the Places window">×</button></div>
       <div id="surroundings">
         <div class="surroundings-row"><strong>Check surroundings</strong><label>Profile <select id="places-profile" data-tip="Preselects the categories below; you can still change the ticks"></select></label></div>
-        <div id="surroundings-target">No centre yet: use "Check surroundings" in a popup on the map, or "Check a point on the map…".</div>
         <div class="surroundings-row">
+          <label>Source <select id="surroundings-route-source" aria-label="Source for points and route"></select></label>
           <label data-tip="Radius around the centre to check, in metres">Radius <input type="number" id="surroundings-radius" min="50" max="20000"> m</label>
-          <button type="button" id="surroundings-run" data-tip="Check the chosen centre with the ticked categories">Check</button>
-          <button type="button" id="surroundings-pick" data-tip="Take the next click on the map as the centre">Check a point on the map…</button>
         </div>
         <div class="surroundings-row">
-          <button type="button" id="surroundings-route" data-feature="route_shown" data-tip="Check a corridor along the shown route of one source">Check along the shown route</button>
-          <select id="surroundings-route-source" data-tip="The source whose route is checked" aria-label="Route source"></select>
-          <label data-tip="Width of the corridor along the route, in metres">corridor <input type="number" id="surroundings-corridor" min="10" max="500" value="100"> m</label>
+          <button type="button" id="surroundings-points" data-tip="Find embedded places near any shown point of this source. This step stays local.">All shown points</button>
+          <label data-tip="Shown points of this source, in time order followed by records without a timestamp">Point <input id="surroundings-index" type="number" min="1" value="1" step="1" aria-describedby="surroundings-record"></label>
+          <button type="button" id="surroundings-single" data-tip="Check this record, even when another marker covers it">Check point</button>
+        </div>
+        <div id="surroundings-record" class="note"></div>
+        <div class="surroundings-row">
+          <button type="button" id="surroundings-pick" aria-pressed="false" data-tip="Take the next click on the map as the centre. Escape cancels.">Pick on map…</button>
+          <button type="button" id="surroundings-route" data-feature="route_shown" data-tip="Check the corridor between the shown dated points of this source">Along route</button>
+          <label data-tip="Width of the corridor along the route, in metres">± <input type="number" aria-label="Route corridor in metres" id="surroundings-corridor" min="10" max="500" value="100"> m</label>
+        </div>
+        <div id="surroundings-target">Choose a source or click a point on the map.</div>
+        <div class="surroundings-row" id="surroundings-controls" hidden>
+          <button type="button" id="surroundings-run" data-tip="Repeat the selected check with the current categories and radius">Check again</button>
+          <button type="button" id="surroundings-live" hidden data-tip="Send the indicated search circles to the configured Overpass service for this source">Check online</button>
+          <button type="button" id="surroundings-clear" data-tip="Forget the check and restore all ticked embedded places">Clear</button>
         </div>
         <div id="surroundings-status" role="status"></div>
-        <div id="surroundings-nearest"></div>
         <div class="surroundings-row" id="surroundings-sort-row" hidden><label data-tip="Order of the result list">Sort <select id="surroundings-sort"><option value="distance">by distance</option><option value="passed">by time passed</option></select></label></div>
         <div id="surroundings-results"></div>
         <div class="surroundings-row" id="surroundings-actions" hidden>
           <button type="button" id="surroundings-export-csv" data-tip="Save this result list as CSV (derived, not recorded)">CSV</button>
           <button type="button" id="surroundings-export-geojson" data-tip="Save this result list as GeoJSON (derived, not recorded)">GeoJSON</button>
-          <button type="button" id="surroundings-clear" data-tip="Forget the centre and the result list">Clear</button>
           <span class="note">derived, not recorded</span>
         </div>
+        <details id="surroundings-summary" hidden><summary>Nearest by category</summary><div id="surroundings-nearest"></div></details>
       </div>
       <details id="places-categories" open>
         <summary>Categories</summary>

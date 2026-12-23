@@ -68,14 +68,29 @@
     if (profileSelect.value !== CUSTOM_PROFILE) { G.applyPlaceProfile(profileSelect.value); }
   });
 
-  function applySelection() {
+  // Use project settings on the first check. An intentional "None" stays empty.
+  var selectionMade = false;
+  G.preparePlaceCategories = function () {
+    if (selectionMade) { return; }
+    var online = G.payload.online || {};
+    var defaults = online.overpass_categories || [];
+    if (!defaults.length) { defaults = online.overpass_configured_categories || []; }
+    if (!defaults.length) { defaults = present; }
+    order.forEach(function (category) { boxes[category].checked = defaults.indexOf(category) >= 0; });
+    selectionMade = true;
+    applySelection(true);
+  };
+  function applySelection(initial) {
     var active = G.activePlaceCategories();
     var profile = matchingProfile();
     profileSelect.value = profile ? profile.key : CUSTOM_PROFILE;
     selectedSummary.textContent = active.length + " of " + order.length + " categories";
     hiddenHint.hidden = !(active.length === 0 && embeddedTotal > 0);
     hiddenHint.textContent = hiddenHint.hidden ? "" : embeddedTotal + (embeddedTotal === 1 ? " embedded place is" : " embedded places are") + " hidden: tick categories to show them";
-    G.setEmbeddedPlacesVisible(active);
+    if (initial !== true) {
+      selectionMade = true;
+      if (G.placeSelectionChanged) { G.placeSelectionChanged(); }
+    } else if (!G.placeSelectionChanged) { G.setEmbeddedPlacesVisible(active); }
   }
 
   function setChecked(categories, checked) {
@@ -131,13 +146,16 @@
 
   function applyWindowVisibility() {
     windowElement.hidden = !viewBox.checked;
-    if (!windowElement.hidden) { G.setWindowCollapsed(windowElement, false); }
+    if (!windowElement.hidden) {
+      G.setWindowCollapsed(windowElement, false);
+      G.bringWindowToFront(windowElement);
+    } else if (G.cancelPlacePick) { G.cancelPlacePick(); }
   }
   viewBox.addEventListener("change", applyWindowVisibility);
   document.getElementById("places-close").addEventListener("click", function () {
     viewBox.checked = false;
     applyWindowVisibility();
   });
-  applySelection();
+  applySelection(true);
   applyWindowVisibility();
 })();

@@ -263,6 +263,7 @@
   // A dated point and an undated record both carry lat/lon.
   function positionOf(record) { return [record.lat, record.lon]; }
   GEOSNAP.routeLayerShown = function () { return map.hasLayer(routeLayer); };
+  GEOSNAP.pointLayerShown = function () { return map.hasLayer(pointLayer); };
 
   // ---- capabilities: what the shown records allow ---------------------------------------
   // Python writes payload.capabilities over every source; the browser recomputes the same
@@ -743,6 +744,7 @@
     });
     windowElement.classList.add("front");
   }
+  GEOSNAP.bringWindowToFront = bringWindowToFront;
   // Keeps a moved window completely inside its container (the map area).
   function keepWindowInside(windowElement) {
     if (!windowElement.classList.contains("moved") || windowElement.hidden) { return; }
@@ -1059,9 +1061,19 @@
   var embeddedPlaceTotal = 0;
   Object.keys(payload.places || {}).forEach(function (category) { embeddedPlaceTotal += payload.places[category].length; });
   GEOSNAP.embeddedPlaceTotal = embeddedPlaceTotal;
-  GEOSNAP.surroundingsAvailable = embeddedPlaceTotal > 0 || !!(payload.online && payload.online.enabled && payload.online.overpass_endpoint);
-  GEOSNAP.checkTarget = function (label, lat, lon, extentMetres) {
-    return { label: label, lat: lat, lon: lon, radius: Math.max(DEFAULT_CHECK_RADIUS, Math.ceil(extentMetres || 0)) };
+  GEOSNAP.surroundingsAvailable = embeddedPlaceTotal > 0 || !!(payload.online &&
+    (payload.online.overpass_succeeded || (payload.online.enabled && payload.online.overpass_endpoint)));
+  GEOSNAP.checkTarget = function (label, lat, lon, extentMetres, sourceId) {
+    return { label: label, lat: lat, lon: lon, sourceId: sourceId, radius: Math.max(DEFAULT_CHECK_RADIUS, Math.ceil(extentMetres || 0)) };
+  };
+  GEOSNAP.recordTarget = function (point) {
+    var dated = !!point.local;
+    var name = GEOSNAP.sourceName(point.s) + " · " + GEOSNAP.recordNoun(point.s) + " " + point.n;
+    var label = name + " · " + (dated ? GEOSNAP.localText(point.local, point.off) : "without timestamp");
+    var extent = dated ? point.radius * (typeof point.asc === "number" ? point.asc : 1) : point.acc;
+    var target = GEOSNAP.checkTarget(label, point.lat, point.lon, point.acc_known === false ? 0 : extent, point.s);
+    target.record = point;
+    return target;
   };
   // The wording of the accuracy levels and the factor from a 68 % to a 95 % radius, as the
   // analysis states them; a map without them falls back to the same values.
@@ -1336,17 +1348,17 @@
   map.on("geosnap:pointclick", function (event) {
     if (GEOSNAP.speedToolActive || (!GEOSNAP.surroundingsAvailable && !showDetailsOnClick())) { return; }
     var point = event.point;
-    var label = "Point · " + GEOSNAP.sourceName(point.s) + " · " + GEOSNAP.recordNoun(point.s) + " " + point.n;
-    var target = GEOSNAP.checkTarget(label, point.lat, point.lon, point.acc_known === false ? 0 : point.radius * (typeof point.asc === "number" ? point.asc : 1));
-    openRecordPopup(point, label + " · " + GEOSNAP.localText(point.local, point.off), target, GEOSNAP.tooltipElement);
+    var target = GEOSNAP.recordTarget(point);
+    if (GEOSNAP.pickRecord && GEOSNAP.pickRecord(target)) { return; }
+    openRecordPopup(point, target.label, target, GEOSNAP.tooltipElement);
   });
 
   map.on("geosnap:undatedclick", function (event) {
     if (GEOSNAP.speedToolActive || (!GEOSNAP.surroundingsAvailable && !showDetailsOnClick())) { return; }
     var record = event.record;
-    var label = "Record without timestamp · " + GEOSNAP.sourceName(record.s) + " · " + GEOSNAP.recordNoun(record.s) + " " + record.n;
-    var target = GEOSNAP.checkTarget(label, record.lat, record.lon, record.acc_known === false ? 0 : record.acc);
-    openRecordPopup(record, label, target, GEOSNAP.undatedTooltipElement);
+    var target = GEOSNAP.recordTarget(record);
+    if (GEOSNAP.pickRecord && GEOSNAP.pickRecord(target)) { return; }
+    openRecordPopup(record, target.label, target, GEOSNAP.undatedTooltipElement);
   });
 
   GEOSNAP.deferredRender(circleLayer, function (visible) {

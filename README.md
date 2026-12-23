@@ -71,6 +71,12 @@ Pause over a point to read its record. Move onto the card to scroll or copy its 
 ### Overlaying sources
 The real value usually lies between the files, not in one of them. GEOSnap puts every source on the same map in its own colour and compares them: an **encounter** is a time where two sources reported within 10 minutes and 100 metres of each other by default, or within the combined accuracy of the two reports. If both moved together for a while, the encounter becomes a **joint movement**. Stays of two sources at the same spot become **shared places**. Each encounter states its smallest time offset and its closest distance, so you can judge how close "close" really was.
 
+### Places near one source
+
+Open **View → Places**, choose a **Source** and **Radius**, then click **All shown points**. GEOSnap searches the places saved in the map around each displayed position, including records without timestamps. The list shows the closest record for each match. Switch sources to compare the same categories. **Clear** restores the full set of ticked places.
+
+The first search uses the project's categories unless you choose your own. **Partial coverage** means the saved data may miss places. **Check online** sends up to ten search circles to Overpass. **Check point** and **Along route** can contact Overpass immediately if the saved data cannot answer the check. See [Places nearby with Overpass](MANUAL.md#places-nearby-with-overpass) for filters, limits and exports.
+
 ### Timeline
 The timeline opens below the map and gives every source its own lane on one time axis. Stays are bars in the source colour, gaps are hatched, and encounters connect the lanes. Click anywhere to move the time cursor; the map then shows each source's position at that moment, and Play runs the whole thing like a film, at a speed you choose.
 
@@ -160,7 +166,7 @@ output\2026\10\20261001_101500_Demo\
 
 ## Online services and privacy
 > [!WARNING]
-> With the default settings, GEOSnap uses online services: the map loads its tiles from a tile server, and the generation asks Overpass for places nearby and Nominatim for addresses. These services see the map area you look at and the positions GEOSnap looks up. The live place check in the map sends the checked area to Overpass as well; from a map opened by double-click it may go once to a fallback server (`overpass_fallback_endpoint`, by default overpass.private.coffee). If the data must not leave your computer, set `enabled = false` in the `[online]` section of `config.toml`. The map then works fully offline, just without a base map.
+> By default, the tile server sees the viewed area. Overpass and Nominatim receive locations during project generation. Live place checks send search circles or a simplified route with its corridor width to Overpass. If you open the HTML file directly, a failed request may also go once to the fallback server (`overpass_fallback_endpoint`, by default overpass.private.coffee). To keep data on your computer, set `enabled = false` under `[online]` in `config.toml` before generating the project. Existing maps retain their own settings.
 
 The report and `metadata.json` list the services used while generating the project, with their endpoints and requests. What the map asks for later in the browser (tiles, live place checks) is not recorded.
 
@@ -196,7 +202,7 @@ After installing the requirements, run the Python tests from the project root. T
 
 ```sh
 python -m unittest discover -s tests -v
-node --test tests/map.test.js tests/hover.test.js tests/timeline.test.js
+node --test tests/map.test.js tests/hover.test.js tests/timeline.test.js tests/place-index.test.js tests/surroundings.test.js
 ```
 
 ### Local visual check on Windows
