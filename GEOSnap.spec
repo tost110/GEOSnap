@@ -3,7 +3,7 @@
 # This code is licensed under the MIT License (see LICENSE for details).
 
 # PyInstaller build specification for GEOSnap (console application, one file).
-from PyInstaller.utils.hooks import collect_all, collect_data_files
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
 textual_datas, textual_binaries, textual_hidden_imports = collect_all("textual")
 
@@ -19,7 +19,8 @@ analysis = Analysis(
     pathex=[],
     binaries=textual_binaries,
     datas=bundled_resources + textual_datas + collect_data_files("tzdata"),
-    hiddenimports=textual_hidden_imports,
+    # ZoneInfo loads the regional tzdata packages by name on Windows.
+    hiddenimports=textual_hidden_imports + collect_submodules("tzdata"),
     hookspath=[],
     runtime_hooks=[],
     excludes=[],

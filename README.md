@@ -101,23 +101,31 @@ Pick two records of one source and GEOSnap computes how fast the device must at 
 GEOSnap is developed and tested on Windows 11 and Linux. From source it should run anywhere Python and Textual do; macOS has not been tested.
 
 ## Building
-1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/).
-2. Download or clone this repository and open a command prompt in its folder.
-3. Create a virtual environment, install the packages and build:
 
-   ```bat
-   python -m venv .venv
-   .venv\Scripts\python -m pip install -r requirements.txt "pyinstaller>=6.10"
-   .venv\Scripts\python -m PyInstaller GEOSnap.spec --noconfirm --clean
-   ```
+1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/) on Windows.
+2. Clone the repository or extract the entire ZIP.
+3. Double-click **[build_exe.bat](build_exe.bat)** in the project folder. The finished program is **`dist\GEOSnap.exe`**.
 
-   Result: `dist\GEOSnap.exe`, a single console executable.
+The batch file creates a private Python environment in `build\venv` and reuses it on later builds. The first build needs access to a Python package source. It installs missing dependencies, checks the configuration and builds a single console executable using `GEOSnap.spec`. The new EXE must pass a `--version` start test before it replaces the previous one. Existing settings, inputs and results in `dist` stay intact. Close any running copy before rebuilding.
+
+For a command prompt or script, use `build_exe.bat --no-pause`. It returns zero on success and a nonzero exit code on failure.
+
+<details>
+<summary>Manual Windows build</summary>
+
+```bat
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt "pyinstaller>=6.10"
+.venv\Scripts\python -m PyInstaller GEOSnap.spec --noconfirm --clean
+```
+
+</details>
 
 > [!NOTE]
-> On its first start, the executable writes `config.toml` next to itself and creates the `input\` and `output\` folder.
+> The build bundles the project's `config.toml`. Check its settings before sharing the EXE. On first start, the program creates any missing `config.toml`, `input\` and `output\` next to itself.
 
 > [!TIP]
-> To run GEOSnap without building it, install the packages into the virtual environment (`.venv\Scripts\python -m pip install -r requirements.txt`) and start `.venv\Scripts\python GEOSnap.py`.
+> To run from source without building, create a virtual environment with `python -m venv .venv`, install the packages with `.venv\Scripts\python -m pip install -r requirements.txt` and start `.venv\Scripts\python GEOSnap.py`.
 
 ## Usage
 ### Step by step
@@ -207,7 +215,7 @@ node --test tests/map.test.js tests/hover.test.js tests/timeline.test.js tests/p
 
 ### Local visual check on Windows
 
-Run `Windows-Map-Test.cmd` from the source checkout with Python 3.11 or later and the requirements installed. It builds a synthetic offline map and uses an installed Edge or Chrome with a temporary profile. It saves two screenshots (1366 × 768 and 1920 × 1080) and `Demo.html` under `output/Windows-Map-Test-…/`. It installs nothing.
+Run `Windows-Map-Test.cmd` from the source checkout after building the EXE, or with Python 3.11 or later and the requirements installed. It can reuse the build environment. It builds a synthetic offline map and uses an installed Edge or Chrome with a temporary profile. It saves two screenshots (1366 × 768 and 1920 × 1080) and `Demo.html` under `output/Windows-Map-Test-…/`. It installs nothing.
 
 The script checks the test project, map request and PNG files. Inspect both images for clipped controls and overlapping labels. Open `Demo.html` to check the interactions. Pause over the isolated points on either side of the centre, scroll the long records, press **Esc** and try clicking with **Hover tips** off. Check that the timeline readout leaves the source picker visible. This check is independent of the packaged executable.
 
