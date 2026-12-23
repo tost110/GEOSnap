@@ -13,11 +13,17 @@ from geosnap import APP_NAME, INPUT_DIR_NAME, OUTPUT_DIR_NAME, __version__
 
 RELEASE = re.compile(rf"{re.escape(APP_NAME)}_v(\d+\.\d+\.\d+)(?:\.exe)?", re.IGNORECASE)
 STATE = ".geosnap-build.json"
-PROJECT_DIRS = {"geosnap", "assets", "tests", "screenshots"}
-IGNORED = {
-    "build", "dist", INPUT_DIR_NAME, OUTPUT_DIR_NAME, ".git", ".venv",
-    "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+BUILD_FILES = {
+    "GEOSnap.py", "GEOSnap.spec", "build_exe.bat", "config.toml", "requirements.txt",
 }
+PROJECT_EXTENSIONS = {".py", ".spec", ".bat", ".cmd", ".toml", ".md"}
+SKIP_DIRS = {"build", "dist", INPUT_DIR_NAME, OUTPUT_DIR_NAME, "__pycache__"}
+IMAGES = {".ico", ".png", ".jpg", ".jpeg", ".webp", ".svg"}
+MAP_DIRS = {"geosnap/mapping/template", "geosnap/mapping/vendor"}
+
+
+class ProjectChangedError(RuntimeError):
+    """A file used to create the executable changed while packaging."""
 
 
 def version_info(version: str):
@@ -50,29 +56,76 @@ def file_hash(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def project_hash(root: Path) -> str:
-    """Track names and contents, including additions and deletions, without Git."""
-    digest = hashlib.sha256()
+def map_resources(root: Path) -> list[tuple[str, str]]:
+    """Bundle the same map resources that the version check tracks."""
+    resources = []
+    for folder in sorted(MAP_DIRS):
+        if not (root / folder).is_dir():
+            continue
+        for path in sorted((root / folder).iterdir()):
+            if path.name.startswith((".", "~", "#")) or path.is_symlink():
+                continue
+            if path.suffix.lower() in {".js", ".css", ".html"} or path.match("LICENSE*.txt"):
+                if path.is_file():
+                    resources.append((str(path), folder))
+    return resources
+
+
+def _checksums(root: Path, paths: list[Path], trees: dict[str, set[str]]) -> dict[str, str]:
+    """Track only source and resource types. Ignore OS metadata and temporary files."""
 
     def fail(error: OSError) -> None:
         raise error
 
-    for folder, dirs, files in os.walk(root, onerror=fail):
-        here = Path(folder)
-        dirs[:] = sorted(
-            name for name in dirs
-            if name.casefold() not in IGNORED and (here != root or name in PROJECT_DIRS)
+    for tree, extensions in trees.items():
+        if not (root / tree).is_dir():
+            continue
+        for folder, dirs, names in os.walk(root / tree, onerror=fail):
+            dirs[:] = [d for d in dirs if not d.startswith((".", "~", "#")) and d.casefold() not in SKIP_DIRS]
+            paths.extend(
+                Path(folder) / name for name in names
+                if not name.startswith((".", "~", "#")) and Path(name).suffix.lower() in extensions
+            )
+    return {
+        path.relative_to(root).as_posix(): file_hash(path)
+        for path in paths if path.is_file() and not path.is_symlink()
+    }
+
+
+def _build_inputs(root: Path) -> dict[str, str]:
+    paths = [root / name for name in BUILD_FILES]
+    paths.extend(Path(source) for source, _ in map_resources(root))
+    return _checksums(root, paths, {"geosnap": {".py", ".tcss"}, "assets": IMAGES})
+
+
+def project_hash(root: Path, inputs: dict[str, str] | None = None) -> str:
+    # Documentation and tests count for numbering but are not part of the executable.
+    if inputs is None:
+        inputs = _build_inputs(root)
+    paths = [
+        path for path in root.iterdir()
+        if path.name in {".gitignore", "LICENSE"} or (
+            path.name not in BUILD_FILES
+            and not path.name.startswith((".", "~", "#"))
+            and path.suffix.lower() in PROJECT_EXTENSIONS
         )
-        for name in sorted(files):
-            path = here / name
-            if name.endswith((".pyc", ".pyo", ".log", "~")) or path.is_symlink():
-                continue
-            if here == root and name not in {".gitignore", "LICENSE", "requirements.txt"}:
-                if path.suffix.lower() not in {".py", ".spec", ".bat", ".cmd", ".toml", ".md"}:
-                    continue
-            digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
-            digest.update(file_hash(path).encode("ascii"))
-    return digest.hexdigest()
+    ]
+    extra = _checksums(root, paths, {"tests": {".py", ".js"}, "screenshots": IMAGES})
+    data = json.dumps(inputs | extra, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(data).hexdigest()
+
+
+def _check_inputs(root: Path, before: dict[str, str]) -> None:
+    after = _build_inputs(root)
+    changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    if changed:
+        details = "\n".join(f"  {name}" for name in changed[:10])
+        if len(changed) > 10:
+            details += f"\n  ... und {len(changed) - 10} weitere"
+        raise ProjectChangedError(
+            "Diese Projektdateien haben sich beim Erstellen geaendert:\n"
+            f"{details}\nDie unvollstaendige Fassung wurde verworfen."
+        )
 
 
 def _read_state(dist: Path) -> dict:
@@ -91,7 +144,9 @@ def _directories(folder: Path) -> None:
 def build_windows(root: Path, dist: Path, package: Callable[[Path, str], None]) -> Path:
     """Build in isolation and publish the complete directory only after a start test."""
     dist.mkdir(parents=True, exist_ok=True)
-    fingerprint = project_hash(root)
+    root = root.resolve()
+    before = _build_inputs(root)
+    fingerprint = project_hash(root, before)
     state = _read_state(dist)
     # Include flat executables from older releases and folders without metadata.
     names = [entry.name for entry in dist.iterdir()] + [str(state.get("folder", ""))]
@@ -130,8 +185,7 @@ def build_windows(root: Path, dist: Path, package: Callable[[Path, str], None]) 
         expected = f"{APP_NAME} {version}"
         if result.stdout.strip() != expected:
             raise ValueError(f"Erwartet: {expected!r}, erhalten: {result.stdout.strip()!r}")
-        if project_hash(root) != fingerprint:
-            raise RuntimeError("Projekt waehrend des Builds geaendert. Bitte erneut starten.")
+        _check_inputs(root, before)
         _directories(staged)
         record = {"folder": stem, "project": fingerprint, "exe": file_hash(candidate)}
         metadata = Path(temp) / STATE
