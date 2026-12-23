@@ -42,6 +42,8 @@ This manual explains what GEOSnap does and how it does it: which files it reads,
 ## Getting started
 GEOSnap is a terminal application. You do not need to type commands: you move with the arrow keys, mark files with Space and confirm with Enter. Every screen lists its keys in the footer.
 
+Local Windows builds include the version in the filename, for example `GEOSnap_v0.15.0.exe`. Use that name in place of `GEOSnap.exe` in the examples. Builds in the same folder share their settings and data.
+
 On its first start, `GEOSnap.exe` creates three things next to itself:
 
 | Item | Purpose |
