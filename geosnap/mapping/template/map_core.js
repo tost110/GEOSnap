@@ -552,10 +552,26 @@
   };
 
   // ---- control tooltips: one delayed box for every control ------------------------------
-  // CONTROL_TOOLTIP_DELAY_MS is the one place to change the delay (MANUAL.md, "Control tooltips").
-  // Every element with data-tip gets the box after the delay on hover and on keyboard focus; a
-  // native title met on the way is moved into data-tip, so the delay is the same everywhere.
-  // Leaflet's point tooltips (hover on markers inside the map pane) are not touched.
+  // This is a view choice for the open map only. Keyboard focus remains usable in quiet mode.
+  var hoverToggle = document.getElementById("view-hover");
+  GEOSNAP.hoverEnabled = function () { return hoverToggle.checked; };
+  GEOSNAP.onHoverChange = function (callback) { hoverToggle.addEventListener("change", callback); };
+  var pointerFocus = false;
+  var pointerType = "";
+  document.addEventListener("pointerdown", function (event) {
+    pointerFocus = true;
+    pointerType = event.pointerType;
+  }, true);
+  document.addEventListener("pointerover", function (event) { pointerType = event.pointerType; }, true);
+  document.addEventListener("keydown", function () { pointerFocus = false; }, true);
+
+  // Describe a focused control without replacing any existing accessible description.
+  function describeWith(host, id, show) {
+    var ids = (host.getAttribute("aria-describedby") || "").split(/\s+/).filter(function (value) { return value && value !== id; });
+    if (show) { ids.push(id); }
+    if (ids.length) { host.setAttribute("aria-describedby", ids.join(" ")); }
+    else { host.removeAttribute("aria-describedby"); }
+  }
   var CONTROL_TOOLTIP_DELAY_MS = 600;
   GEOSNAP.CONTROL_TOOLTIP_DELAY_MS = CONTROL_TOOLTIP_DELAY_MS;
   var TIP_REASON_PREFIX = "Unavailable: ";
@@ -575,7 +591,7 @@
     if (!target || !target.closest) { return null; }
     var host = target.closest("[data-tip], [title]");
     if (!host || host.tagName === "OPTION" || host.closest(".leaflet-map-pane")) { return null; }
-    if (!host.hasAttribute("data-tip")) { GEOSNAP.controlTip(host, host.getAttribute("title")); }
+    if (host.hasAttribute("title")) { GEOSNAP.controlTip(host, host.getAttribute("title")); }
     return host;
   }
   function controlTipText(host) {
@@ -585,16 +601,18 @@
   }
   function hideControlTip() {
     if (tipTimer !== null) { clearTimeout(tipTimer); tipTimer = null; }
-    if (tipHost) { tipHost.removeAttribute("aria-describedby"); }
+    if (tipHost && !tipBox.hidden) { describeWith(tipHost, tipBox.id, false); }
     tipHost = null;
     tipBox.hidden = true;
   }
   function showControlTip(host) {
     var text = controlTipText(host);
-    if (!text) { return; }
+    if (!text || !host.isConnected || !host.getClientRects().length) { hideControlTip(); return; }
     tipBox.textContent = text;
+    tipBox.style.left = "0";
+    tipBox.style.top = "0";
     tipBox.hidden = false;
-    host.setAttribute("aria-describedby", tipBox.id);
+    describeWith(host, tipBox.id, true);
     var anchor = host.getBoundingClientRect();
     var box = tipBox.getBoundingClientRect();
     var left = Math.max(8, Math.min(anchor.left, window.innerWidth - box.width - 8));
@@ -614,6 +632,7 @@
   }
   document.addEventListener("mouseover", function (event) {
     var host = tipHostOf(event.target);
+    if (event.buttons || pointerType === "touch" || !GEOSNAP.hoverEnabled()) { return; }
     if (host) { scheduleControlTip(host); } else if (tipHost && !tipHost.contains(event.target)) { hideControlTip(); }
   });
   document.addEventListener("mouseout", function (event) {
@@ -621,14 +640,17 @@
   });
   document.addEventListener("focusin", function (event) {
     var host = tipHostOf(event.target);
-    if (host) { scheduleControlTip(host); }
+    if (host && !pointerFocus) { scheduleControlTip(host); }
   });
   document.addEventListener("focusout", function (event) {
     if (tipHost && tipHost.contains(event.target)) { hideControlTip(); }
   });
-  document.addEventListener("mousedown", hideControlTip, true);
-  document.addEventListener("keydown", function (event) { if (event.key === "Escape") { hideControlTip(); } }, true);
+  document.addEventListener("pointerdown", hideControlTip, true);
+  document.addEventListener("keydown", hideControlTip, true);
   window.addEventListener("scroll", hideControlTip, true);
+  window.addEventListener("resize", hideControlTip);
+  window.addEventListener("blur", hideControlTip);
+  GEOSNAP.onHoverChange(hideControlTip);
 
   // ---- gating: an unavailable control is disabled, greyed and explains why ----
   // The element keeps its place. A container (a label, the transport group, a date-time
@@ -854,70 +876,153 @@
     return container;
   };
 
-  // ---- row tooltips: readable, reachable, scrollable ------------------------------------
-  // A row tooltip opens at the pointer and stays where it is, so the pointer can move onto it:
-  // it closes TOOLTIP_LEAVE_GRACE_MS after the pointer left both the layer and the tooltip.
-  // Long values wrap (map.css .geosnap-tooltip) and a tall tooltip scrolls with the wheel
-  // without zooming the map. Only one row tooltip is open at a time.
-  var TOOLTIP_LEAVE_GRACE_MS = 400;
-  var TOOLTIP_EDGE_MARGIN_PX = 4;
-  var heldTooltipLayer = null;
-  var tooltipCloseTimer = null;
-  function cancelTooltipClose() {
-    if (tooltipCloseTimer !== null) { clearTimeout(tooltipCloseTimer); tooltipCloseTimer = null; }
+  // ---- row tooltips: one stationary, scrollable card for the whole map ----
+  // Leaflet normally opens a tooltip immediately, then follows the mouse on every move.
+  // Wait for a deliberate pause before building any rows, even on a large route or circle.
+  GEOSNAP.MAP_TOOLTIP_DELAY_MS = 360;
+  var TIP_LEAVE_MS = 260;
+  var TIP_SLOP = 5;
+  var mapFrame = map.getContainer();
+  var mapTip = GEOSNAP.element("div", null, "leaflet-tooltip geosnap-rows-tip");
+  mapTip.id = "map-tip";
+  mapTip.hidden = true;
+  mapTip.setAttribute("role", "tooltip");
+  mapFrame.appendChild(mapTip);
+  L.DomEvent.disableScrollPropagation(mapTip);
+  L.DomEvent.disableClickPropagation(mapTip);
+  var pendingTip = null;
+  var openLayer = null;
+  var describedMarker = null;
+  var closeTimer = null;
+  var mapMoving = false;
+  var lastMoveTimer = null;
+
+  // Leaflet 1.9.4 Canvas skips moves for 32 ms after each hit test, including the
+  // last move onto or off a small dot. Give that final position one trailing hit
+  // test after the pause. Reuse Leaflet's own drawing order and hit tolerances.
+  function cancelLastMove() {
+    if (lastMoveTimer !== null) { clearTimeout(lastMoveTimer); lastMoveTimer = null; }
   }
-  function scheduleTooltipClose(layer) {
-    cancelTooltipClose();
-    tooltipCloseTimer = setTimeout(function () { tooltipCloseTimer = null; layer.closeTooltip(); }, TOOLTIP_LEAVE_GRACE_MS);
+  mapFrame.addEventListener("mousemove", function (mouse) {
+    cancelLastMove();
+    var renderer = map._renderer;
+    if (mapMoving || mouse.buttons || !GEOSNAP.hoverEnabled() || pointerType === "touch" ||
+        !renderer || mouse.target !== renderer._container || !renderer._mouseHoverThrottled) { return; }
+    lastMoveTimer = setTimeout(function () {
+      lastMoveTimer = null;
+      renderer._onMouseMove(mouse);
+    }, 34);
+  }, true);
+  mapFrame.addEventListener("mouseout", cancelLastMove, true);
+
+  function cancelPendingTip() {
+    if (pendingTip) { clearTimeout(pendingTip.timer); pendingTip = null; }
   }
-  // A tooltip beside the pointer is centred on it vertically; near the top or bottom edge of
-  // the map it is shifted inside, so no row is cut off.
-  function keepTooltipInsideMap(tooltipElement) {
-    tooltipElement.style.marginTop = "";
-    var frame = map.getContainer().getBoundingClientRect();
-    // Never taller than the map: a short map (timeline open, small window) scrolls sooner.
-    var rows = tooltipElement.querySelector(".geosnap-tooltip");
-    if (rows) {
-      rows.style.maxHeight = "min(60vh, 420px, " + Math.max(60, Math.floor(frame.height - 2 * TOOLTIP_EDGE_MARGIN_PX - 12)) + "px)";
+  function cancelTipLeave() {
+    if (closeTimer !== null) { clearTimeout(closeTimer); closeTimer = null; }
+  }
+  function closeMapCard() {
+    cancelTipLeave();
+    if (!openLayer) { return; }
+    if (describedMarker) { describeWith(describedMarker, mapTip.id, false); describedMarker = null; }
+    openLayer = null;
+    mapTip.hidden = true;
+    mapTip.textContent = "";
+  }
+  function hideMapTip() {
+    cancelLastMove();
+    cancelPendingTip();
+    closeMapCard();
+  }
+  function leaveTip() {
+    if (openLayer && closeTimer === null) { closeTimer = setTimeout(closeMapCard, TIP_LEAVE_MS); }
+  }
+  function showMapTip(layer, at, marker) {
+    hideMapTip();
+    if (!map.hasLayer(layer) || mapMoving) { return; }
+    var size = map.getSize();
+    var margin = 6;
+    var gap = 12;
+    var right = at.x < size.x / 2;
+    var space = right ? size.x - at.x : at.x;
+    // Leave the pointer, and therefore the hit target, clear even on a split screen.
+    var width = Math.max(1, Math.min(480, space - margin - gap));
+    mapTip.style.maxWidth = width + "px";
+    mapTip.style.maxHeight = "min(55vh, 380px, " + Math.max(1, size.y - 2 * margin) + "px)";
+    mapTip.appendChild(layer.buildMapTip());
+    mapTip.hidden = false;
+    mapTip.scrollTop = 0;
+    var left = right ? at.x + gap : at.x - gap - mapTip.offsetWidth;
+    var top = Math.min(at.y - mapTip.offsetHeight / 2, size.y - mapTip.offsetHeight - margin);
+    mapTip.style.left = Math.round(Math.max(margin, left)) + "px";
+    mapTip.style.top = Math.round(Math.max(margin, top)) + "px";
+    openLayer = layer;
+    if (marker) { describedMarker = marker; describeWith(marker, mapTip.id, true); }
+  }
+  function queueMapTip(event) {
+    var mouse = event.originalEvent;
+    if (!GEOSNAP.hoverEnabled() || mapMoving || pointerType === "touch" || !mouse || mouse.buttons) { return; }
+    if (openLayer === this) { cancelPendingTip(); cancelTipLeave(); return; }
+    if (pendingTip && pendingTip.layer === this &&
+        Math.abs(mouse.clientX - pendingTip.x) <= TIP_SLOP && Math.abs(mouse.clientY - pendingTip.y) <= TIP_SLOP) {
+      pendingTip.mouse = mouse;
+      return;
     }
-    var box = tooltipElement.getBoundingClientRect();
-    var shift = 0;
-    if (box.bottom > frame.bottom - TOOLTIP_EDGE_MARGIN_PX) { shift = frame.bottom - TOOLTIP_EDGE_MARGIN_PX - box.bottom; }
-    if (box.top + shift < frame.top + TOOLTIP_EDGE_MARGIN_PX) { shift = frame.top + TOOLTIP_EDGE_MARGIN_PX - box.top; }
-    if (shift) { tooltipElement.style.marginTop = Math.round(shift) + "px"; }
+    // Keep an open card reachable while crossing other points on the way to it.
+    cancelPendingTip();
+    leaveTip();
+    pendingTip = { layer: this, mouse: mouse, x: mouse.clientX, y: mouse.clientY };
+    pendingTip.timer = setTimeout(function () {
+      var pending = pendingTip;
+      pendingTip = null;
+      showMapTip(pending.layer, map.mouseEventToContainerPoint(pending.mouse));
+    }, GEOSNAP.MAP_TOOLTIP_DELAY_MS);
+  }
+  function leaveMapLayer() {
+    if (pendingTip && pendingTip.layer === this) { cancelPendingTip(); }
+    if (openLayer === this) { leaveTip(); }
+  }
+  function showDetailsOnClick() { return !GEOSNAP.hoverEnabled() || pointerType === "touch"; }
+  function clickMapLayer(event) {
+    // Touch and quiet mode still have a deliberate way to read a label. A popup takes
+    // precedence when the same click opens one. Do not cover the speed measurement.
+    if (GEOSNAP.speedToolActive || !showDetailsOnClick()) { return; }
+    showMapTip(this, event.containerPoint || map.latLngToContainerPoint(event.latlng));
+  }
+  function bindMarkerFocus() {
+    var layer = this;
+    var marker = layer.getElement();
+    marker.addEventListener("focus", function () {
+      if (!pointerFocus) { showMapTip(layer, map.latLngToContainerPoint(layer.getLatLng()), marker); }
+    });
+    marker.addEventListener("blur", function () { if (describedMarker === marker) { hideMapTip(); } });
   }
   L.Layer.include({
-    bindRowsTooltip: function (build) {
-      var layer = this;
-      layer.bindTooltip(build, { sticky: true, className: "geosnap-rows-tip" });
-      // Leaflet closes a tooltip on mouseout and moves a sticky one with the pointer
-      // (Layer._initTooltipInteractions, Leaflet 1.9.4); both would keep the pointer from
-      // ever reaching it.
-      layer.off({ mouseout: layer.closeTooltip, mousemove: layer._moveTooltip }, layer);
-      layer.on("mouseover", function () {
-        cancelTooltipClose();
-        if (heldTooltipLayer !== null && heldTooltipLayer !== layer) { heldTooltipLayer.closeTooltip(); }
-      });
-      layer.on("mouseout", function () { scheduleTooltipClose(layer); });
-      layer.on("tooltipopen", function (event) {
-        // Leaflet's own mouseover handler opens this tooltip before ours runs, so the one
-        // still held from the previous layer is closed here.
-        if (heldTooltipLayer !== null && heldTooltipLayer !== layer) { heldTooltipLayer.closeTooltip(); }
-        heldTooltipLayer = layer;
-        var tooltipElement = event.tooltip.getElement();
-        if (!tooltipElement.getAttribute("data-held")) {
-          tooltipElement.setAttribute("data-held", "true");
-          L.DomEvent.disableScrollPropagation(tooltipElement);
-          L.DomEvent.disableClickPropagation(tooltipElement);
-          L.DomEvent.on(tooltipElement, "mouseenter", cancelTooltipClose);
-          L.DomEvent.on(tooltipElement, "mouseleave", function () { scheduleTooltipClose(layer); });
-        }
-        keepTooltipInsideMap(tooltipElement);
-      });
-      layer.on("tooltipclose", function () { if (heldTooltipLayer === layer) { heldTooltipLayer = null; } });
-      return layer;
+    bindRowsTooltip: function (build, hasRecordPopup) {
+      this.buildMapTip = build;
+      this.on("mouseover mousemove", queueMapTip);
+      this.on("mouseout", leaveMapLayer);
+      if (!hasRecordPopup) { this.on("click", clickMapLayer); }
+      if (this instanceof L.Marker) { this.on("add", bindMarkerFocus); }
+      return this;
     }
   });
+  mapTip.addEventListener("mouseenter", function () { cancelPendingTip(); cancelTipLeave(); });
+  mapTip.addEventListener("mouseleave", leaveTip);
+  mapFrame.addEventListener("mouseleave", hideMapTip);
+  map.on("movestart zoomstart", function () { mapMoving = true; hideMapTip(); });
+  map.on("moveend", function () { mapMoving = false; });
+  map.on("resize popupopen", hideMapTip);
+  map.on("layerremove", function (event) {
+    if (event.layer === openLayer) { closeMapCard(); }
+    if (pendingTip && event.layer === pendingTip.layer) { cancelPendingTip(); }
+  });
+  document.addEventListener("pointerdown", function (event) {
+    if (!mapTip.contains(event.target)) { hideMapTip(); }
+  }, true);
+  document.addEventListener("keydown", function (event) { if (event.key === "Escape") { hideMapTip(); } }, true);
+  window.addEventListener("blur", hideMapTip);
+  GEOSNAP.onHoverChange(hideMapTip);
 
   // ---- context actions: a click popup with "Check surroundings" ----
   // G.checkSurroundings is defined later (map_online.js); popups are built on click. A target
@@ -1145,14 +1250,14 @@
       // The index within the point's own source: neighbours never cross sources.
       var index = indexInSource[point.s] = indexInSource[point.s] === undefined ? 0 : indexInSource[point.s] + 1;
       var marker = L.circleMarker(latLngs[pointIndex], { radius: 5, color: colours.stroke, fillColor: colours.fill, fillOpacity: 0.85, weight: GEOSNAP.colourByTime ? 2 : 1, bubblingMouseEvents: false })
-        .bindRowsTooltip(function () { return GEOSNAP.tooltipElement(point); })
+        .bindRowsTooltip(function () { return GEOSNAP.tooltipElement(point); }, true)
         .addTo(pointLayer);
       marker.on("click", function () { map.fire("geosnap:pointclick", { point: point, index: index }); });
     });
     // Records without a timestamp: a hollow ring in the source colour, no time fill.
     GEOSNAP.lastVisibleUndated.forEach(function (record) {
       var ring = L.circleMarker([record.lat, record.lon], { radius: 6, color: GEOSNAP.sourceColour(record.s), fillOpacity: 0, weight: 2, bubblingMouseEvents: false })
-        .bindRowsTooltip(function () { return GEOSNAP.undatedTooltipElement(record); })
+        .bindRowsTooltip(function () { return GEOSNAP.undatedTooltipElement(record); }, true)
         .addTo(pointLayer);
       ring.on("click", function () { map.fire("geosnap:undatedclick", { record: record }); });
     });
@@ -1185,26 +1290,34 @@
   };
 
   // One shared popup for point clicks instead of a popup object per point (renders run often).
+  // Keep the original record reachable on touch and when automatic tips are off, including
+  // on maps where the same click offers a surroundings check.
+  var recordPopup = null;
+  function openRecordPopup(record, label, target, build) {
+    var content = GEOSNAP.contextActionsElement(label, GEOSNAP.surroundingsAvailable ? [target] : []);
+    if (showDetailsOnClick()) { content.appendChild(build(record)); }
+    recordPopup = L.popup({
+      className: "context-popup", maxWidth: Math.min(420, Math.max(100, map.getSize().x - 70)),
+      maxHeight: Math.max(120, map.getSize().y - 100)
+    }).setLatLng([record.lat, record.lon]).setContent(content).openOn(map);
+  }
+  GEOSNAP.onRender(function () {
+    if (recordPopup) { recordPopup.remove(); recordPopup = null; }
+  });
   map.on("geosnap:pointclick", function (event) {
-    if (!GEOSNAP.surroundingsAvailable || GEOSNAP.speedToolActive) { return; }
+    if (GEOSNAP.speedToolActive || (!GEOSNAP.surroundingsAvailable && !showDetailsOnClick())) { return; }
     var point = event.point;
     var label = "Point · " + GEOSNAP.sourceName(point.s) + " · " + GEOSNAP.recordNoun(point.s) + " " + point.n;
     var target = GEOSNAP.checkTarget(label, point.lat, point.lon, point.acc_known === false ? 0 : point.radius * (typeof point.asc === "number" ? point.asc : 1));
-    L.popup({ className: "context-popup", maxWidth: 320 })
-      .setLatLng([point.lat, point.lon])
-      .setContent(GEOSNAP.contextActionsElement(label + " · " + GEOSNAP.localText(point.local, point.off), [target]))
-      .openOn(map);
+    openRecordPopup(point, label + " · " + GEOSNAP.localText(point.local, point.off), target, GEOSNAP.tooltipElement);
   });
 
   map.on("geosnap:undatedclick", function (event) {
-    if (!GEOSNAP.surroundingsAvailable || GEOSNAP.speedToolActive) { return; }
+    if (GEOSNAP.speedToolActive || (!GEOSNAP.surroundingsAvailable && !showDetailsOnClick())) { return; }
     var record = event.record;
     var label = "Record without timestamp · " + GEOSNAP.sourceName(record.s) + " · " + GEOSNAP.recordNoun(record.s) + " " + record.n;
     var target = GEOSNAP.checkTarget(label, record.lat, record.lon, record.acc_known === false ? 0 : record.acc);
-    L.popup({ className: "context-popup", maxWidth: 320 })
-      .setLatLng([record.lat, record.lon])
-      .setContent(GEOSNAP.contextActionsElement(label, [target]))
-      .openOn(map);
+    openRecordPopup(record, label, target, GEOSNAP.undatedTooltipElement);
   });
 
   GEOSNAP.deferredRender(circleLayer, function (visible) {
@@ -1230,11 +1343,11 @@
       if (track.length < 2) { return; }
       var colour = GEOSNAP.sourceColour(source.id);
       var name = GEOSNAP.sourceLabel(source.id);
-      L.polyline(track, { color: colour, weight: 3, opacity: 0.8 }).bindTooltip(GEOSNAP.textElement("Route · " + name), { sticky: true }).addTo(routeLayer);
+      L.polyline(track, { color: colour, weight: 3, opacity: 0.8 }).bindRowsTooltip(function () { return GEOSNAP.textElement("Route · " + name); }).addTo(routeLayer);
       L.circleMarker(track[0], { radius: 7, color: colour, weight: 3, fillColor: "#0a8a0a", fillOpacity: 1 })
-        .bindTooltip(GEOSNAP.textElement("Start · " + name)).addTo(routeLayer);
+        .bindRowsTooltip(function () { return GEOSNAP.textElement("Start · " + name); }).addTo(routeLayer);
       L.circleMarker(track[track.length - 1], { radius: 7, color: colour, weight: 3, fillColor: "#c01818", fillOpacity: 1 })
-        .bindTooltip(GEOSNAP.textElement("End · " + name)).addTo(routeLayer);
+        .bindRowsTooltip(function () { return GEOSNAP.textElement("End · " + name); }).addTo(routeLayer);
     });
   });
   GEOSNAP.deferredRender(heatLayer, function (visible, latLngs) {
@@ -1400,10 +1513,25 @@
   }
   document.getElementById("meta").textContent = metaParts.join(" · ");
 
+  // Leaflet may deliver several mouse events between paints. Only format the last one.
   var cursorBox = document.getElementById("cursor-position");
+  var cursorFrame = null;
+  var cursorPosition = null;
   map.on("mousemove", function (event) {
-    cursorBox.textContent = event.latlng.lat.toFixed(5) + ", " + event.latlng.lng.toFixed(5);
+    cursorPosition = event.latlng;
+    if (cursorFrame !== null) { return; }
+    cursorFrame = requestAnimationFrame(function () {
+      cursorFrame = null;
+      var text = cursorPosition.lat.toFixed(5) + ", " + cursorPosition.lng.toFixed(5);
+      if (cursorBox.textContent !== text) { cursorBox.textContent = text; }
+    });
   });
+  function clearCursorPosition() {
+    if (cursorFrame !== null) { cancelAnimationFrame(cursorFrame); cursorFrame = null; }
+    cursorBox.textContent = "";
+  }
+  mapFrame.addEventListener("mouseleave", clearCursorPosition);
+  map.on("movestart", clearCursorPosition);
   map.on("moveend zoomend overlayadd overlayremove", drawGraticule);
 
   // ---- time filter: prefilled with the data span, applied on every change ----

@@ -134,3 +134,40 @@ test("a hidden Points layer catches up once with the latest filtered positions",
   ctx.map.overlayadd({ layer });
   assert.deepEqual(markers, [[51, 8], [53, 7]]);
 });
+
+test("map result tables use a single Tab stop and only activate rows on request", () => {
+  let focused;
+  function element(tag, text, className) {
+    return {
+      className, rows: [],
+      appendChild(child) { child.rowIndex = this.rows.push(child) - 1; },
+      addEventListener(event, fn) { this[event] = fn; },
+      focus() { focused = this; }
+    };
+  }
+  const ctx = vm.createContext({ G: {}, element });
+  section("tools", "function table(headers", "function addressText", ctx);
+  const selected = [];
+  const rows = ["a", "b", "c"].map(name => ({ cells: [name] }));
+  const table = ctx.G.table(["Name"], rows, row => selected.push(row.cells[0]));
+  const [, first, second, last] = table.rows;
+  const tabs = () => table.rows.slice(1).map(row => row.tabIndex);
+  focused = first;
+  const key = (key, repeat = false) => table.keydown({ key, repeat, target: focused, preventDefault() {} });
+  assert.deepEqual(tabs(), [0, -1, -1]);
+  key("ArrowDown");
+  assert.equal(focused, second);
+  assert.deepEqual(tabs(), [-1, 0, -1]);
+  key("End");
+  assert.equal(focused, last);
+  assert.deepEqual(selected, []);
+  key("Enter");
+  key("Enter", true);
+  key("Home");
+  key("ArrowUp");
+  key(" ");
+  table.click({ target: { closest: () => second } });
+  assert.deepEqual(selected, ["c", "a", "b"]);
+  assert.deepEqual(tabs(), [-1, 0, -1]);
+  assert.equal(ctx.G.table(["Name"], rows).rows[1].tabIndex, undefined);
+});

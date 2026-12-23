@@ -224,26 +224,27 @@
     var luminance = 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
     return luminance > 0.4 ? "#1c2733" : "#ffffff";
   }
-  function truncated(text, maxCharacters) {
-    return text.length > maxCharacters ? text.slice(0, maxCharacters - 1) + "…" : text;
-  }
   // Shortens the text of an SVG node that is in the document until it is at most maxWidth
   // wide: glyph widths differ too much to cut by character count. Without a layout (no
   // measured length) it falls back to the count.
   function fitText(node, text, maxWidth, fallbackCharacters) {
     node.textContent = text;
-    if (!node.getComputedTextLength || !node.getComputedTextLength()) {
-      node.textContent = truncated(text, fallbackCharacters);
+    var width = node.getComputedTextLength && node.getComputedTextLength();
+    if (width && width <= maxWidth) { return; }
+    var characters = Array.from(text);
+    if (!width) {
+      if (characters.length > fallbackCharacters) { node.textContent = characters.slice(0, fallbackCharacters - 1).join("") + "…"; }
       return;
     }
-    var length = text.length;
-    while (length > 1 && node.getComputedTextLength() > maxWidth) {
-      length -= 1;
-      // Never end on the first half of a surrogate pair.
-      var last = text.charCodeAt(length - 1);
-      if (last >= 0xD800 && last <= 0xDBFF) { length -= 1; }
-      node.textContent = text.slice(0, Math.max(1, length)) + "…";
+    // Binary search avoids a synchronous layout per removed character. Split
+    // by code point so a label cannot end with half of a surrogate pair.
+    var low = 0, high = characters.length - 1;
+    while (low < high) {
+      var middle = Math.ceil((low + high) / 2);
+      node.textContent = characters.slice(0, middle).join("") + "…";
+      if (node.getComputedTextLength() <= maxWidth) { low = middle; } else { high = middle - 1; }
     }
+    node.textContent = characters.slice(0, low).join("") + "…";
   }
   function fourDigits(year) {
     var text = String(year);
@@ -304,6 +305,7 @@
   }
 
   function draw() {
+    hideTooltip();
     var model = timelineModel();
     currentModel = model;
     plot.textContent = "";
@@ -380,8 +382,8 @@
       svgNode("circle", { cx: 8, cy: centre, r: 5, fill: colour, stroke: "#ffffff", "stroke-width": 2 }, group);
       svgText(source.icon, { x: 18, y: centre + 4, "class": "tl-lane-icon" }, group);
       var name = svgText("", { x: 38, y: centre + 4, "class": "tl-lane-name" }, group);
-      fittedNames.push({ node: name, text: source.label, width: GUTTER - 44, characters: 19 });
-      svgNode("title", {}, name).textContent = source.label;
+      fittedNames.push({ node: name, text: source.label, width: GUTTER - 44, characters: 19, source: true });
+      name.setAttribute("aria-label", source.label);
       var top = centre - BAR_HEIGHT / 2;
       if (!lane.stays.length && !lane.gaps.length && !lane.movement.length) {
         svgText("no reports in this time range" + G.thinnedMapNote(source.id), { x: GUTTER + 6, y: centre + 4, "class": "tl-axis-label" }, group);
@@ -422,7 +424,7 @@
       svgText("📌", { x: 3, y: centre + 4, "class": "tl-lane-icon" }, group);
       var name = svgText("", { x: 22, y: centre + 4, "class": "tl-lane-name" }, group);
       fittedNames.push({ node: name, text: place.label, width: GUTTER - 28, characters: 21 });
-      svgNode("title", {}, name).textContent = place.label;
+      name.setAttribute("aria-label", place.label);
       if (!row.located) {
         svgText("not located: no coordinates, no source was checked", { x: GUTTER + 6, y: centre + 4, "class": "tl-axis-label" }, group);
         return;
@@ -478,7 +480,11 @@
     cursorLine = svgNode("line", { y1: axisBottom - 6, y2: height, "class": "tl-cursor", visibility: "hidden" }, svg);
     cursorHandle = svgNode("path", { d: "M-5 0h10l-5 6z", "class": "tl-cursor-handle", visibility: "hidden" }, fixed);
     plot.appendChild(svg);
-    fittedNames.forEach(function (entry) { fitText(entry.node, entry.text, entry.width, entry.characters); });
+    fittedNames.forEach(function (entry) {
+      fitText(entry.node, entry.text, entry.width, entry.characters);
+      // The case-place readout already includes its full label.
+      if (entry.source && entry.node.textContent !== entry.text) { G.controlTip(entry.node, entry.text); }
+    });
     stickHeader();
   }
 
@@ -489,7 +495,10 @@
     var scale = geometry.width / Math.max(1, plot.clientWidth);
     fixedGroup.setAttribute("transform", "translate(0 " + plot.scrollTop * scale + ")");
   }
-  plot.addEventListener("scroll", stickHeader);
+  plot.addEventListener("scroll", function () {
+    stickHeader();
+    hideTooltip();
+  });
   window.addEventListener("beforeprint", function () {
     plot.scrollTop = 0;
     stickHeader();
@@ -531,12 +540,25 @@
   };
 
   // ---- tooltips: one readout for every lane at a time, and one per encounter/overlap ------
+  // Build each set of rows once. While inspecting the same item only the
+  // time-dependent labels change, even when the pointer crosses SVG children.
+  var tipEntry = null;
+  var tipUpdates = [];
+  function tipText(tag, value, className) {
+    if (typeof value !== "function") { return element(tag, value, className); }
+    var node = element(tag, null, className);
+    tipUpdates.push(function (seconds) {
+      var text = value(seconds);
+      if (text !== node.textContent) { node.textContent = text; }
+    });
+    return node;
+  }
   function tipRow(colour, value, sourceName) {
     var row = element("div", null, "tl-tip-row");
     var key = element("span", null, "tl-tip-key");
     key.style.background = colour;
     row.appendChild(key);
-    row.appendChild(element("span", value, "tl-tip-value"));
+    row.appendChild(tipText("span", value, "tl-tip-value"));
     if (sourceName) { row.appendChild(element("span", sourceName, "tl-tip-source")); }
     return row;
   }
@@ -574,11 +596,15 @@
     var ago = seconds - data.reportTimes[reportIndex];
     return "Reporting · last report" + onMap + " " + clockText(data.reportTimes[reportIndex]) + (ago >= 60 ? " (" + durationText(ago) + " before)" : "");
   }
-  function readoutContent(seconds) {
+  function readoutContent() {
     var box = element("div");
-    box.appendChild(element("div", timeText(seconds) + " " + G.utcToLocal(seconds).abbreviation, "tl-tip-time"));
+    box.appendChild(tipText("div", function (seconds) {
+      return timeText(seconds) + " " + G.utcToLocal(seconds).abbreviation;
+    }, "tl-tip-time"));
     currentModel.lanes.forEach(function (lane) {
-      box.appendChild(tipRow(G.sourceColour(lane.source.id), laneStateText(lane, seconds), G.sourceName(lane.source.id)));
+      box.appendChild(tipRow(G.sourceColour(lane.source.id), function (seconds) {
+        return laneStateText(lane, seconds);
+      }, G.sourceName(lane.source.id)));
     });
     return box;
   }
@@ -606,10 +632,12 @@
     return box;
   }
   // A case place at a moment: window, and per lane source its verdict and the visit then.
-  function casePlaceContent(row, seconds) {
+  function casePlaceContent(row) {
     var place = row.place;
     var box = element("div");
-    box.appendChild(element("div", "Case place " + place.id + " · " + place.label + " · " + timeText(seconds), "tl-tip-time"));
+    box.appendChild(tipText("div", function (seconds) {
+      return "Case place " + place.id + " · " + place.label + " · " + timeText(seconds);
+    }, "tl-tip-time"));
     if (!row.located) {
       box.appendChild(element("div", "not located: no coordinates, no source was checked", "tl-tip-source"));
       return box;
@@ -619,31 +647,61 @@
       var check = casePlaceCheck(row, lane.source.id);
       if (!check) { return; }
       var visits = row.visitsBySource[lane.source.id] || [];
-      var visitIndex = lastAtOrBefore(visits, seconds, startOf);
-      var visit = visitIndex >= 0 && visits[visitIndex].end >= seconds ? visits[visitIndex] : null;
-      var text = (G.casePlaceVerdictText(check) || check.visit_count + (check.visit_count === 1 ? " visit" : " visits")) +
-        (visit ? " · visit " + clockText(visit.start) + "–" + clockText(visit.end) + " (" + visit.visit.report_count + " reports, closest " + G.formatDistance(visit.visit.closest_distance_m) +
-          ", best accuracy " + (visit.visit.best_accuracy_m === null || visit.visit.best_accuracy_m === undefined ? "not reported" : "±" + visit.visit.best_accuracy_m + " m") + ")" : "");
-      box.appendChild(tipRow(G.sourceColour(lane.source.id), text, G.sourceName(lane.source.id)));
+      var verdict = G.casePlaceVerdictText(check) || check.visit_count + (check.visit_count === 1 ? " visit" : " visits");
+      box.appendChild(tipRow(G.sourceColour(lane.source.id), function (seconds) {
+        var index = lastAtOrBefore(visits, seconds, startOf);
+        if (index < 0 || visits[index].end < seconds) { return verdict; }
+        var visit = visits[index];
+        return verdict + " · visit " + clockText(visit.start) + "–" + clockText(visit.end) + " (" + visit.visit.report_count +
+          " reports, closest " + G.formatDistance(visit.visit.closest_distance_m) + ", best accuracy " +
+          (visit.visit.best_accuracy_m == null ? "not reported" : "±" + visit.visit.best_accuracy_m + " m") + ")";
+      }, G.sourceName(lane.source.id)));
       var coverage = G.casePlaceCoverageText(check);
       if (coverage) { box.appendChild(element("div", "In the window: " + coverage, "tl-tip-source")); }
     });
     box.appendChild(element("div", "A verdict describes the reports of a device, never a person. Double click or Enter: show the place on the map", "tl-tip-source"));
     return box;
   }
-  function showTooltip(content, clientX, clientY) {
-    tooltip.textContent = "";
-    tooltip.appendChild(content);
+  var HOVER_DELAY_MS = 210;
+  var TIP_MAX_WIDTH = 420;  // map.css .timeline-tooltip
+  var hoverFrame = null, hoverTimer = null, leaveTimer = null;
+  var pointer = null;
+  function showTooltip(marked, seconds, clientX) {
+    var entry = marked ? marked.entry : currentModel;
+    if (tooltip.hidden) {
+      // Pin the readout above the plot. Its bottom edge stays still even if
+      // the number of lines changes. No layout measurement on every move.
+      var bottom = Math.min(window.innerHeight - 8, Math.max(60, plot.getBoundingClientRect().top - 6));
+      tooltip.style.bottom = (window.innerHeight - bottom) + "px";
+      tooltip.style.maxHeight = Math.max(0, bottom - 8) + "px";
+      tooltip.style.left = Math.max(8, Math.min(clientX - 20, window.innerWidth - TIP_MAX_WIDTH - 8)) + "px";
+    }
+    var live = pointer ? "off" : "polite";
+    if (tooltip.getAttribute("aria-live") !== live) { tooltip.setAttribute("aria-live", live); }
+    if (tipEntry !== entry) {
+      tipEntry = entry;
+      tipUpdates = [];
+      var content = !marked ? readoutContent() : marked.kind === "encounter" ? encounterContent(entry)
+        : marked.kind === "overlap" ? overlapContent(entry) : casePlaceContent(entry);
+      tooltip.replaceChildren(content);
+      tooltip.scrollTop = 0;
+    }
+    tipUpdates.forEach(function (update) { update(seconds); });
     tooltip.hidden = false;
-    var box = tooltip.getBoundingClientRect();
-    var left = Math.min(window.innerWidth - box.width - 8, clientX + 14);
-    var top = clientY - box.height - 12;
-    tooltip.style.left = Math.max(8, left) + "px";
-    tooltip.style.top = (top < 8 ? clientY + 18 : top) + "px";
+  }
+  function cancelHover() {
+    if (hoverFrame !== null) { cancelAnimationFrame(hoverFrame); hoverFrame = null; }
+    if (hoverTimer !== null) { clearTimeout(hoverTimer); hoverTimer = null; }
+    if (leaveTimer !== null) { clearTimeout(leaveTimer); leaveTimer = null; }
+    pointer = null;
+    if (hoverLine) { hoverLine.setAttribute("visibility", "hidden"); }
   }
   function hideTooltip() {
+    cancelHover();
     tooltip.hidden = true;
-    if (hoverLine) { hoverLine.setAttribute("visibility", "hidden"); }
+    tooltip.style.pointerEvents = "";
+    tipEntry = null;
+    tipUpdates = [];
   }
   // Plot x (in SVG units) of a pointer position.
   function plotX(clientX) {
@@ -651,9 +709,9 @@
     var rect = svg.getBoundingClientRect();
     return (clientX - rect.left) * geometry.width / rect.width;
   }
-  function screenPoint(svgX, svgY) {
+  function screenX(svgX) {
     var rect = plot.querySelector("svg").getBoundingClientRect();
-    return { x: rect.left + svgX * rect.width / geometry.width, y: rect.top + svgY * rect.width / geometry.width };
+    return rect.left + svgX * rect.width / geometry.width;
   }
   function markedEntry(target) {
     var encounterNode = target.closest && target.closest(".tl-encounter");
@@ -665,27 +723,59 @@
     return null;
   }
 
+  // At most one update per frame. The guide moves immediately, but the
+  // first readout waits briefly so crossing the plot does not flash a popup.
+  function updateHover(reveal) {
+    if (!pointer || !geometry || panel.hidden || !G.hoverEnabled()) { hideTooltip(); return; }
+    var marked = markedEntry(pointer.target);
+    var svgX = plotX(pointer.clientX);
+    var onAxis = svgX >= GUTTER && svgX <= geometry.width - RIGHT_PAD;
+    if (!marked && !onAxis) { hideTooltip(); return; }
+    if (onAxis && (!marked || marked.kind === "case_place")) {
+      hoverLine.setAttribute("x1", svgX);
+      hoverLine.setAttribute("x2", svgX);
+      hoverLine.setAttribute("visibility", "visible");
+    } else {
+      hoverLine.setAttribute("visibility", "hidden");
+    }
+    if (tooltip.hidden && !reveal) {
+      if (hoverTimer === null) {
+        hoverTimer = setTimeout(function () { hoverTimer = null; updateHover(true); }, HOVER_DELAY_MS);
+      }
+      return;
+    }
+    var seconds = onAxis ? geometry.seconds(svgX) : G.filters.cursorSeconds === null ? geometry.from : G.filters.cursorSeconds;
+    showTooltip(marked, seconds, pointer.clientX);
+  }
   plot.addEventListener("mousemove", function (event) {
-    if (!geometry) { return; }
-    var marked = markedEntry(event.target);
-    if (marked && marked.kind !== "case_place") {
-      if (hoverLine) { hoverLine.setAttribute("visibility", "hidden"); }
-      showTooltip(marked.kind === "encounter" ? encounterContent(marked.entry) : overlapContent(marked.entry), event.clientX, event.clientY);
-      return;
+    if (!geometry || !G.hoverEnabled()) { return; }
+    if (event.buttons || (event.sourceCapabilities && event.sourceCapabilities.firesTouchEvents)) { hideTooltip(); return; }
+    if (pointer && pointer.target === event.target && pointer.clientX === event.clientX) { return; }
+    if (leaveTimer !== null) { clearTimeout(leaveTimer); leaveTimer = null; tooltip.style.pointerEvents = ""; }
+    pointer = { target: event.target, clientX: event.clientX };
+    if (hoverFrame === null) {
+      hoverFrame = requestAnimationFrame(function () { hoverFrame = null; updateHover(false); });
     }
-    var svgX = plotX(event.clientX);
-    if (svgX < GUTTER) {
-      if (marked) { showTooltip(casePlaceContent(marked.entry, G.filters.cursorSeconds === null ? geometry.from : G.filters.cursorSeconds), event.clientX, event.clientY); }
-      else { hideTooltip(); }
-      return;
-    }
-    hoverLine.setAttribute("x1", svgX);
-    hoverLine.setAttribute("x2", svgX);
-    hoverLine.setAttribute("visibility", "visible");
-    var hoverSeconds = geometry.seconds(svgX);
-    showTooltip(marked ? casePlaceContent(marked.entry, hoverSeconds) : readoutContent(hoverSeconds), event.clientX, event.clientY);
   });
-  plot.addEventListener("mouseleave", hideTooltip);
+  // A tall readout can be reached and scrolled. Otherwise it never captures
+  // the pointer when the user returns to the map.
+  plot.addEventListener("mouseleave", function () {
+    cancelHover();
+    if (!tooltip.hidden && tooltip.scrollHeight > tooltip.clientHeight) {
+      tooltip.style.pointerEvents = "auto";
+      leaveTimer = setTimeout(hideTooltip, 180);
+    } else { hideTooltip(); }
+  });
+  tooltip.addEventListener("mouseenter", function () {
+    if (leaveTimer !== null) { clearTimeout(leaveTimer); leaveTimer = null; }
+  });
+  tooltip.addEventListener("mouseleave", hideTooltip);
+  plot.addEventListener("pointerdown", hideTooltip);
+  plot.addEventListener("pointercancel", hideTooltip);
+  window.addEventListener("scroll", hideTooltip);
+  window.addEventListener("blur", hideTooltip);
+  document.addEventListener("keydown", function (event) { if (event.key === "Escape") { hideTooltip(); } }, true);
+  G.onHoverChange(hideTooltip);
   plot.addEventListener("click", function (event) {
     if (!geometry) { return; }
     var marked = markedEntry(event.target);
@@ -694,7 +784,7 @@
       return;
     }
     var svgX = plotX(event.clientX);
-    if (svgX < GUTTER) { return; }
+    if (svgX < GUTTER || svgX > geometry.width - RIGHT_PAD) { return; }
     G.setCursorSeconds(geometry.seconds(svgX));
   });
   plot.addEventListener("dblclick", function (event) {
@@ -711,8 +801,8 @@
   function showCursorReadout() {
     var seconds = G.filters.cursorSeconds;
     if (!geometry || seconds === null) { hideTooltip(); return; }
-    var point = screenPoint(geometry.x(seconds), geometry.axisBottom);
-    showTooltip(readoutContent(seconds), point.x, point.y);
+    cancelHover();
+    showTooltip(null, seconds, screenX(geometry.x(seconds)));
   }
   plot.addEventListener("keydown", function (event) {
     if (!geometry) { return; }
@@ -741,6 +831,8 @@
     showCursorReadout();
   });
   plot.addEventListener("focusin", function (event) {
+    if (!geometry || !event.target.matches(":focus-visible")) { return; }
+    cancelHover();
     var marked = event.target !== plot && markedEntry(event.target);
     if (marked) {
       var rect = event.target.getBoundingClientRect();
@@ -751,7 +843,7 @@
         rect = event.target.getBoundingClientRect();
       }
       var cursorOrStart = G.filters.cursorSeconds === null ? geometry.from : G.filters.cursorSeconds;
-      showTooltip(marked.kind === "case_place" ? casePlaceContent(marked.entry, cursorOrStart) : encounterContent(marked.entry), marked.kind === "case_place" ? rect.left + GUTTER : rect.right, rect.top);
+      showTooltip(marked, cursorOrStart, marked.kind === "case_place" ? rect.left + GUTTER : rect.right);
     } else if (event.target === plot) {
       showCursorReadout();
     }
@@ -801,7 +893,7 @@
   sourceSelect.addEventListener("change", function () { G.renderTimeline(); });
   G.onSourcesChange(fillSourceSelect);
   G.onRender(function () { G.renderTimeline(); });
-  window.addEventListener("resize", function () { G.renderTimeline(); });
+  window.addEventListener("resize", function () { hideTooltip(); G.renderTimeline(); });
 
   function applyTimelineVisibility() {
     panel.hidden = !viewTimeline.checked;

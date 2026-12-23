@@ -180,7 +180,7 @@
     [[corridor.trips, null], [corridor.dashedTrips, "6 6"]].forEach(function (group) {
       group[0].forEach(function (trip) {
         L.polyline(trip, { color: colour, weight: 3, opacity: 0.7, dashArray: group[1] })
-          .bindTooltip(G.textElement(label), { sticky: true }).on("click", centre).addTo(layer);
+          .bindRowsTooltip(function () { return G.textElement(label); }).on("click", centre).addTo(layer);
       });
     });
     var marker = labelMarker([corridor.lat, corridor.lon], "crystal-corridor-label", label, null, true);
@@ -560,11 +560,7 @@
     svg.appendChild(svgNode("circle", { cx: CHART.centre, cy: CHART.centre, r: 3.5 }, "rose-origin"));
   }
   function chartSvg(label) {
-    var svg = svgNode("svg", { width: CHART.size, height: CHART.size, viewBox: "0 0 " + CHART.size + " " + CHART.size, role: "img", "aria-label": label });
-    var title = svgNode("title");
-    title.textContent = label;
-    svg.appendChild(title);
-    return svg;
+    return svgNode("svg", { width: CHART.size, height: CHART.size, viewBox: "0 0 " + CHART.size + " " + CHART.size, role: "group", "aria-label": label });
   }
 
   function directionChart(estimate) {
@@ -575,8 +571,6 @@
     var figure = element("figure", null, "rose-chart" + (weak ? " weak" : "") + (tendency ? " evidence-" + tendency.evidence : ""));
     var plot = element("div", null, "rose-plot");
     var svg = chartSvg("Direction chart around the last position: " + caption + ". Details in the Directions section.");
-    var tooltip = element("div", null, "rose-tooltip");
-    tooltip.hidden = true;
     compassFrame(svg, false);
     var layers = {};
     ["wedges", "interval", "days", "needles", "markers", "hits"].forEach(function (name) {
@@ -584,28 +578,14 @@
       svg.appendChild(layers[name]);
     });
 
-    function showTooltip(text, x, y) {
-      tooltip.textContent = text;
-      tooltip.hidden = false;
-      var left = x + 12;
-      if (left + tooltip.offsetWidth > CHART.size) { left = Math.max(0, x - 12 - tooltip.offsetWidth); }
-      tooltip.style.left = left + "px";
-      tooltip.style.top = (y + 12) + "px";
-    }
-    function hideTooltip() { tooltip.hidden = true; }
-    // Pointer and keyboard focus show the same text; mark (optional) lifts while active.
-    function bindTooltip(target, text, mark, anchorPoint) {
+    // Share the delayed control tip. A sector only needs highlighting on entry and exit.
+    function bindTooltip(target, text, mark) {
       target.setAttribute("tabindex", "0");
       target.setAttribute("aria-label", text);
-      function activate(on) { if (mark) { mark.classList.toggle("active", on); } }
-      target.addEventListener("pointermove", function (event) {
-        var box = plot.getBoundingClientRect();
-        activate(true);
-        showTooltip(text, event.clientX - box.left, event.clientY - box.top);
-      });
-      target.addEventListener("pointerleave", function () { activate(false); hideTooltip(); });
-      target.addEventListener("focus", function () { activate(true); showTooltip(text, anchorPoint[0], anchorPoint[1]); });
-      target.addEventListener("blur", function () { activate(false); hideTooltip(); });
+      G.controlTip(target, text);
+      if (!mark) { return; }
+      function highlight() { mark.classList.toggle("active", target.matches(":hover, :focus-visible")); }
+      ["pointerenter", "pointerleave", "focus", "blur"].forEach(function (event) { target.addEventListener(event, highlight); });
     }
 
     // Rose wedges underneath: area proportional to the sector share.
@@ -617,7 +597,7 @@
         layers.wedges.appendChild(wedge);
         var hit = svgNode("path", { d: wedgePath(CHART.radius, sector.bearing, halfAngle) }, "rose-hit");
         layers.hits.appendChild(hit);
-        bindTooltip(hit, sectorTooltip(sector, rose), wedge, chartPoint(radius, sector.bearing));
+        bindTooltip(hit, sectorTooltip(sector, rose), wedge);
       });
     }
     if (tendency) {
@@ -656,12 +636,11 @@
       number.textContent = String(index + 1);
       marker.appendChild(number);
       layers.markers.appendChild(marker);
-      bindTooltip(marker, (index + 1) + " · " + placeLabel(row.address, row.key) + " · ≈ " + percent(row.probability) + " · " + bearingText(row.bearing), null, at);
+      bindTooltip(marker, (index + 1) + " · " + placeLabel(row.address, row.key) + " · ≈ " + percent(row.probability) + " · " + bearingText(row.bearing));
     });
     lastPositionDot(svg);
 
     plot.appendChild(svg);
-    plot.appendChild(tooltip);
     figure.appendChild(plot);
     var captionNode = element("figcaption", caption, "rose-caption");
     figure.appendChild(captionNode);

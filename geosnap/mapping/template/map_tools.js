@@ -84,17 +84,18 @@
     var index = event.index;
     highlightLayer.clearLayers();
     var lines = ["Selected " + G.sourceName(point.s) + " " + recordName(point) + "  " + G.localText(point.local, point.off)];
-    L.circleMarker([point.lat, point.lon], { radius: 10, color: "#ffd600", weight: 3, fill: false }).addTo(highlightLayer);
+    // Selection highlights must never intercept the next hover or click on a record.
+    L.circleMarker([point.lat, point.lon], { interactive: false, radius: 10, color: "#ffd600", weight: 3, fill: false }).addTo(highlightLayer);
     if (index > 0) {
       var previous = visible[index - 1];
-      L.circleMarker([previous.lat, previous.lon], { radius: 9, color: "#00897b", weight: 3, fill: false }).addTo(highlightLayer);
-      L.polyline([[previous.lat, previous.lon], [point.lat, point.lon]], { color: "#00897b", weight: 4, opacity: 0.8 }).addTo(highlightLayer);
+      L.circleMarker([previous.lat, previous.lon], { interactive: false, radius: 9, color: "#00897b", weight: 3, fill: false }).addTo(highlightLayer);
+      L.polyline([[previous.lat, previous.lon], [point.lat, point.lon]], { interactive: false, color: "#00897b", weight: 4, opacity: 0.8 }).addTo(highlightLayer);
       lines.push(describeStep(point, previous, "Previous shown:"));
     }
     if (index < visible.length - 1) {
       var next = visible[index + 1];
-      L.circleMarker([next.lat, next.lon], { radius: 9, color: "#6a1b9a", weight: 3, fill: false }).addTo(highlightLayer);
-      L.polyline([[point.lat, point.lon], [next.lat, next.lon]], { color: "#6a1b9a", weight: 4, opacity: 0.8 }).addTo(highlightLayer);
+      L.circleMarker([next.lat, next.lon], { interactive: false, radius: 9, color: "#6a1b9a", weight: 3, fill: false }).addTo(highlightLayer);
+      L.polyline([[point.lat, point.lon], [next.lat, next.lon]], { interactive: false, color: "#6a1b9a", weight: 4, opacity: 0.8 }).addTo(highlightLayer);
       lines.push(describeStep(point, next, "Next shown:"));
     }
     infoText.textContent = lines.join("\n");
@@ -397,12 +398,44 @@
     var head = element("tr");
     headers.forEach(function (header) { head.appendChild(element("th", header)); });
     tableNode.appendChild(head);
-    rows.forEach(function (row) {
+    rows.forEach(function (row, index) {
       var tr = element("tr", null, onRowClick ? "clickable" : "");
       row.cells.forEach(function (cell) { tr.appendChild(element("td", cell)); });
-      if (onRowClick) { tr.addEventListener("click", function () { onRowClick(row); }); }
+      if (onRowClick) { tr.tabIndex = index ? -1 : 0; }
       tableNode.appendChild(tr);
     });
+    // One Tab stop per table, including large result sets. Moving focus never moves the map.
+    if (onRowClick && rows.length) {
+      var active = tableNode.rows[1];
+      function selectRow(tr) {
+        active.tabIndex = -1;
+        active = tr;
+        active.tabIndex = 0;
+      }
+      tableNode.addEventListener("click", function (event) {
+        var tr = event.target.closest("tr.clickable");
+        if (!tr) { return; }
+        selectRow(tr);
+        onRowClick(rows[tr.rowIndex - 1]);
+      });
+      tableNode.addEventListener("keydown", function (event) {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) { return; }
+        var index = event.target.rowIndex;
+        if (!index) { return; }
+        if (event.key === "ArrowDown") { index = Math.min(rows.length, index + 1); }
+        else if (event.key === "ArrowUp") { index = Math.max(1, index - 1); }
+        else if (event.key === "Home") { index = 1; }
+        else if (event.key === "End") { index = rows.length; }
+        else if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          if (!event.repeat) { onRowClick(rows[index - 1]); }
+          return;
+        } else { return; }
+        event.preventDefault();
+        selectRow(tableNode.rows[index]);
+        active.focus();
+      });
+    }
     return tableNode;
   }
   G.table = table;

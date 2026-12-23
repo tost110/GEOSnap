@@ -44,7 +44,7 @@ input[type="range"] { accent-color: var(--accent); height: var(--control-height)
 /* min-height, not height: on a narrow toolbar the status wraps, and the pill has to grow
    with it instead of letting the second line escape its own background. */
 .status-pill { font-weight: 600; min-width: 12em; text-align: center; padding: 0 10px; min-height: var(--control-height); line-height: var(--control-height); border-radius: 14px; background: var(--accent-soft); color: var(--accent); }
-#cursor-position { font-family: ui-monospace, Consolas, monospace; color: var(--muted); min-width: 150px; }
+#cursor-position { font-family: ui-monospace, Consolas, monospace; color: var(--muted); min-width: 21ch; min-height: 1.35em; white-space: nowrap; }
 #accuracy-filter-value { display: inline-block; min-width: 4em; }
 /* On a short screen the map area gives way before the timeline is pushed out of
    the viewport; 220 px keep it a map, and min-width 0 keeps the briefing from widening the
@@ -63,6 +63,8 @@ input[type="range"] { accent-color: var(--accent); height: var(--control-height)
 #briefing th, #briefing td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
 #briefing tr.clickable { cursor: pointer; }
 #briefing tr.clickable:hover { background: var(--accent-soft); }
+tr.clickable { scroll-margin-block: 2em; }
+tr.clickable:focus-visible { background: var(--accent-soft); outline: 2px solid var(--accent); outline-offset: -2px; }
 #briefing .note { color: var(--alert); font-style: italic; }
 #neighbour-info { left: 50%; right: auto; transform: translateX(-50%); bottom: 40px; max-width: min(360px, calc(100% - 24px)); }
 /* Speed tool: the range panel sits with the neighbours, above the map's bottom edge. */
@@ -88,13 +90,10 @@ input[type="range"] { accent-color: var(--accent); height: var(--control-height)
 /* Speed gauge in the point tooltip: class colours of the movement classes, 0 to the implausible threshold. */
 .speed-gauge { display: inline-block; vertical-align: middle; margin-right: 4px; }
 #neighbour-info-text { font-family: ui-monospace, Consolas, monospace; white-space: pre; }
-/* Row tooltips: label and value columns; values wrap at spaces and break long tokens
-   anywhere, so no line is wider than the tooltip; a tall tooltip scrolls. The width is
-   max-content up to the limit: Leaflet's tooltip pane has no width, so a wrapping tooltip
-   would otherwise shrink to its narrowest possible width. The pointer can
-   move onto it (map_core.js bindRowsTooltip), and its text can be selected. */
-.leaflet-tooltip.geosnap-rows-tip { pointer-events: auto; white-space: normal; padding: 4px 6px; -webkit-user-select: text; user-select: text; }
-.geosnap-tooltip { font-family: ui-monospace, Consolas, monospace; font-size: calc(1rem - 1px); display: grid; grid-template-columns: fit-content(16em) minmax(0, 1fr); column-gap: 0.4em; width: max-content; max-width: min(520px, calc(100vw - 32px)); max-height: min(60vh, 420px); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+/* A fixed gap to the pointer keeps the original marker clickable. The card scrolls
+   as a whole so even a long route name or a wide table stays inside a small map. */
+.leaflet-tooltip.geosnap-rows-tip { z-index: 650; box-sizing: border-box; width: max-content; padding: 4px 6px; white-space: normal; overflow-wrap: anywhere; pointer-events: auto; cursor: text; -webkit-user-select: text; user-select: text; overflow: auto; overscroll-behavior: contain; border-color: var(--line); box-shadow: 0 4px 12px rgba(28,39,51,0.2); }
+.geosnap-tooltip { font-family: ui-monospace, Consolas, monospace; font-size: calc(1rem - 1px); display: grid; grid-template-columns: fit-content(40%) minmax(0, 1fr); column-gap: 0.4em; }
 .geosnap-tooltip > div { display: contents; }
 .geosnap-tooltip > div > span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .geosnap-tooltip .label { color: var(--muted); }
@@ -125,7 +124,7 @@ input[type="range"] { accent-color: var(--accent); height: var(--control-height)
 .gated input, .gated select, .gated button { opacity: 0.55; cursor: default; }
 input:disabled, select:disabled { color: var(--muted); background: var(--panel); cursor: default; }
 /* Control tooltips: one dark box, positioned by the script, never in the print. */
-.control-tip { position: fixed; z-index: 1300; max-width: min(320px, calc(100vw - 24px)); padding: 4px 8px; background: var(--ink); color: var(--surface); border-radius: var(--radius); box-shadow: 0 4px 12px rgba(28,39,51,0.3); font-size: calc(1rem - 1px); line-height: 1.35; white-space: pre-line; pointer-events: none; }
+.control-tip { position: fixed; box-sizing: border-box; width: max-content; overflow-wrap: anywhere; z-index: 1300; max-width: min(320px, calc(100vw - 24px)); padding: 4px 8px; background: var(--ink); color: var(--surface); border-radius: var(--radius); box-shadow: 0 4px 12px rgba(28,39,51,0.3); font-size: calc(1rem - 1px); line-height: 1.35; white-space: pre-line; pointer-events: none; }
 .control-tip[hidden] { display: none; }
 .leaflet-control-attribution:empty { display: none; }
 /* The legend stays inside a readable column, wraps its long wording and scrolls once it
@@ -178,7 +177,15 @@ input:disabled, select:disabled { color: var(--muted); background: var(--panel);
 .control-title { display: flex; align-items: center; gap: 8px; min-height: 24px; }
 .leaflet-control-layers .control-title { padding-left: 4px; }
 .collapsed > .control-title { margin: 0; }
-@media (prefers-reduced-motion: reduce) { .collapse-button svg { transition: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  button { transition: background-color 100ms ease-out, border-color 100ms ease-out; }
+  .control-tip, .geosnap-rows-tip, .timeline-tooltip { animation: tip-appear 90ms ease-out; }
+  @keyframes tip-appear { from { opacity: 0; } to { opacity: 1; } }
+}
+@media (prefers-reduced-motion: reduce) {
+  .collapse-button svg { transition: none; }
+  #map .cursor-marker { animation: none; }
+}
 #places-summary { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 #places-selected { flex: 1 1 auto; font-weight: 600; }
 #places-groups { margin-bottom: 8px; max-height: 38vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 6px; }
@@ -216,6 +223,9 @@ input:disabled, select:disabled { color: var(--muted); background: var(--panel);
 #surroundings-results .note { color: var(--muted); margin: 2px 4px; }
 #places-categories > summary { cursor: pointer; font-weight: 600; margin-bottom: 4px; }
 .context-actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; font-size: calc(1rem - 1px); }
+.context-actions .geosnap-tooltip { align-self: stretch; white-space: normal; }
+.context-actions > * { max-width: 100%; overflow-wrap: anywhere; }
+.context-actions button { height: auto; min-height: var(--control-height); white-space: normal; }
 .context-title { font-weight: 600; }
 /* Top left, kept clear of the legend (bottom left, at most 260 px) where the height allows. */
 #sources-window { top: 12px; bottom: auto; left: 60px; right: auto; max-width: min(460px, calc(100% - 72px)); max-height: min(calc(100% - 24px), max(50%, calc(100% - 340px))); }
@@ -354,8 +364,6 @@ input:disabled, select:disabled { color: var(--muted); background: var(--panel);
 .rose-destination { fill: var(--crystal-rose); stroke: var(--surface); stroke-width: 1.25; }
 .rose-destination-marker:focus-visible .rose-destination { stroke: var(--ink); stroke-width: 2; }
 .rose-destination-number { font-size: 9px; font-weight: 700; fill: var(--surface); text-anchor: middle; pointer-events: none; }
-.rose-tooltip { position: absolute; z-index: 1; max-width: 200px; padding: 4px 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); color: var(--ink); font-size: calc(1rem - 2px); pointer-events: none; }
-.rose-tooltip[hidden] { display: none; }
 .rose-caption { margin: 2px 0 0; color: var(--ink); font-size: calc(1rem - 2px); line-height: 1.35; }
 .rose-key-line { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: calc(1rem - 3px); margin: 1px 0; }
 .rose-key-sample { flex: 0 0 auto; }
@@ -432,10 +440,11 @@ input:disabled, select:disabled { color: var(--muted); background: var(--panel);
 .tl-hover { stroke: var(--muted); stroke-width: 1; pointer-events: none; }
 .tl-cursor { stroke: var(--ink); stroke-width: 2; pointer-events: none; }
 .tl-cursor-handle { fill: var(--ink); pointer-events: none; }
-.timeline-tooltip { position: fixed; z-index: 1100; max-width: min(420px, calc(100vw - 24px)); padding: 6px 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 6px 18px rgba(28,39,51,0.18); font-size: calc(1rem - 1px); pointer-events: none; }
+.timeline-tooltip { position: fixed; z-index: 1100; box-sizing: border-box; width: max-content; max-width: min(420px, calc(100vw - 16px)); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 6px 18px rgba(28,39,51,0.18); font-size: calc(1rem - 1px); pointer-events: none; }
 .timeline-tooltip[hidden] { display: none; }
 .timeline-tooltip .tl-tip-time { font-weight: 700; margin-bottom: 2px; }
 .timeline-tooltip .tl-tip-row { display: flex; gap: 6px; align-items: baseline; }
+.timeline-tooltip .tl-tip-row > span { min-width: 0; }
 .timeline-tooltip .tl-tip-key { flex: 0 0 12px; height: 2px; align-self: center; }
 .timeline-tooltip .tl-tip-value { font-weight: 600; }
 .timeline-tooltip .tl-tip-source { color: var(--muted); }
@@ -455,7 +464,7 @@ input:disabled, select:disabled { color: var(--muted); background: var(--panel);
   /* The screen layout lets the timeline shrink inside the viewport; on paper it grows. */
   #timeline { display: block; border-top: 1px solid #000; page-break-inside: avoid; }
   #timeline-plot { flex: none; min-height: 0; max-height: none; overflow: visible; }
-  #timeline-export-csv, .timeline-tooltip, #control-tip, #speed-window { display: none !important; }
+  #timeline-export-csv, .timeline-tooltip, #control-tip, #map-tip, #speed-window { display: none !important; }
 }
 
 /* Phone width. The briefing moves below the map instead of squeezing it, and the
