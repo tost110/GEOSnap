@@ -179,17 +179,17 @@ def write_manifest(project_dir: Path) -> str:
 def parse_manifest_line(line: str) -> tuple[str, str] | None:
     """(sha256, relative path) of one manifest line, or None when it is malformed or its
     path could leave the project directory (absolute, drive letter, backslash, "..")."""
-    match = MANIFEST_LINE_PATTERN.match(line)
+    match = MANIFEST_LINE_PATTERN.fullmatch(line)
     if match is None:
         return None
     digest, relative_path = match.groups()
-    parts = PurePosixPath(relative_path).parts
+    # Check before path normalisation, which would hide aliases such as a/./b.
+    parts = relative_path.split("/")
     unsafe = (
-        not parts
-        or relative_path.startswith("/")
+        "\x00" in relative_path
         or "\\" in relative_path
         or ":" in relative_path
-        or any(part in ("..", ".") for part in parts)
+        or any(part in ("", "..", ".") for part in parts)
         or relative_path.strip() != relative_path
     )
     return None if unsafe else (digest, relative_path)

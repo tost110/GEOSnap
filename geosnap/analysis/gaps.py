@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from itertools import pairwise
 
 from geosnap.analysis.geometry import geodesic_distance_m
 from geosnap.analysis.models import Gap
@@ -16,7 +17,7 @@ from geosnap.extraction.models import GeoPoint
 def find_gaps(points: Sequence[GeoPoint], gap_min_minutes: int) -> list[Gap]:
     """Gaps between chronologically adjacent points of at least gap_min_minutes."""
     gaps: list[Gap] = []
-    for previous, following in zip(points, points[1:], strict=False):
+    for previous, following in pairwise(points):
         duration_minutes = (following.timestamp_utc - previous.timestamp_utc).total_seconds() / 60
         if duration_minutes < gap_min_minutes:
             continue

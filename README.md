@@ -28,6 +28,7 @@ My first answer to that was a pair of small Plotly scripts: UFEDMapper drew one 
 - [Configuration](#configuration)
 - [Documentation](#documentation)
 - [Project structure](#project-structure)
+- [Local tests](#local-tests)
 - [Third-party libraries](#third-party-libraries)
 - [License](#license)
 - [Contributing](#contributing)
@@ -128,7 +129,7 @@ To come back to a finished project later, press **P** on the file list; from the
 | `GEOSnap.exe --verify <project folder>` | Check every file of a project folder against its manifest, the hash chains and the source files |
 | `GEOSnap.exe --version` | Print the version |
 
-`--verify` ends with exit code 0 when everything matches, 1 on any deviation and 2 on a call error.
+`--verify` returns 0 when it detects no deviation, 1 on a deviation and 2 on a call error. Check the source section even with code 0. If an original file is unavailable, the result says **source verification incomplete**. Verification, help and version information also work with Python 3.11 or newer alone.
 
 > [!TIP]
 > Open the map through GEOSnap (**O** on the summary screen) rather than by double-clicking the HTML file. The map then runs on a private local address, live place checks work with the main Overpass server, and search areas and speed calculations can be recorded into the project.
@@ -186,6 +187,15 @@ This README is the short tour. [MANUAL.md](MANUAL.md) is the full reference: eve
 | `geosnap/project` | The run itself: workspace, report, manifest, verification, local map server, records from the map |
 | `geosnap/online` | Overpass and Nominatim clients and the place catalogue |
 | `geosnap/tui` | The terminal interface (Textual) |
+
+## Local tests
+
+After installing the requirements, run the Python tests from the project root. They use synthetic data, temporary project folders and a local loopback server. The map tests use Node.js 18 or later with its built-in test runner. GEOSnap itself does not require Node.js.
+
+```sh
+python -m unittest discover -s tests -v
+node --test tests/map.test.js
+```
 
 ## Third-party libraries
 GEOSnap relies on these open-source projects. Copyright remains with the respective authors; their licenses apply.

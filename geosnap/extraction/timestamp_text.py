@@ -265,11 +265,13 @@ def _recognised_timestamp(text: str, date_orders: Mapping[str, str]) -> Recognis
         mark = groups["mark"] or ""
         date_order = date_orders.get(mark, "")
         if first != second and date_order not in (DAY_FIRST, MONTH_FIRST):
+            if not _possible_date(first, second, int(groups["year"])):
+                return f"unparsable timestamp: {excerpt(text)}"
             return (
                 f"{DATE_ORDER_NOT_CHOSEN_REASON} for dates written with '{mark}': {excerpt(text)}"
             )
         day, month = (second, first) if date_order == MONTH_FIRST else (first, second)
-        if month > 12:
+        if month > 12 and first != second:
             order_label = DATE_ORDER_LABELS[date_order]
             return f"date does not fit the order of the file, {order_label}: {excerpt(text)}"
     else:
@@ -342,13 +344,37 @@ def parse_time_of_day(text: str) -> time | str:
         return f"unparsable time of day: {excerpt(text)}"
 
 
+def _possible_date(first: int, second: int, year: int) -> bool:
+    """If either order is possible, the smaller number can be the month."""
+    try:
+        datetime(year, min(first, second), max(first, second))
+    except ValueError:
+        return False
+    return True
+
+
+def _date_needing_order(text: str) -> tuple[str, int, int] | None:
+    match = _NUMBERED_PATTERN.fullmatch(" ".join(text.split()).upper())
+    if match is None or len(match["year"]) != 4 or match["hour"] is None:
+        return None
+    first, second = int(match["first"]), int(match["second_number"])
+    if first == second:
+        return None
+    # A rejected row must not decide how other dates are read. Check both
+    # orders since the validity of a zone abbreviation depends on the date.
+    if all(
+        isinstance(recognise_timestamp(text, {match["mark"]: order}), str)
+        for order in DATE_ORDER_LABELS
+    ):
+        return None
+    return match["mark"], first, second
+
+
 def needs_date_order(text: str) -> str | None:
     """The separator mark of a date with day and month as different numbers
     (03/04/2026 ...), whose order has to be chosen; None for every other text."""
-    match = _NUMBERED_PATTERN.fullmatch(" ".join(text.split()).upper())
-    if match is None or match["first"] == match["second_number"]:
-        return None
-    return match["mark"]
+    date = _date_needing_order(text)
+    return date[0] if date else None
 
 
 def date_order_evidence(samples: Iterable[str]) -> dict[str, DateOrderEvidence]:
@@ -359,17 +385,14 @@ def date_order_evidence(samples: Iterable[str]) -> dict[str, DateOrderEvidence]:
     rows_needing_order: dict[str, int] = {}
     rows_with_evidence: dict[str, int] = {}
     for sample in samples:
-        match = _NUMBERED_PATTERN.fullmatch(" ".join(sample.split()).upper())
-        if match is None or match["first"] == match["second_number"]:
+        date = _date_needing_order(sample)
+        if date is None:
             continue
-        mark = match["mark"]
+        mark, first, second = date
         rows_needing_order[mark] = rows_needing_order.get(mark, 0) + 1
         seen = orders_seen.setdefault(mark, set())
-        if int(match["first"]) > 12:
-            seen.add(DAY_FIRST)
-        if int(match["second_number"]) > 12:
-            seen.add(MONTH_FIRST)
-        if int(match["first"]) > 12 or int(match["second_number"]) > 12:
+        if first > 12 or second > 12:
+            seen.add(DAY_FIRST if first > 12 else MONTH_FIRST)
             rows_with_evidence[mark] = rows_with_evidence.get(mark, 0) + 1
     return {
         mark: DateOrderEvidence(

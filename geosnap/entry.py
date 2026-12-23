@@ -26,7 +26,6 @@ from geosnap.audit_log import configure_application_log
 from geosnap.project.verify import EXIT_USAGE, run_verify
 from geosnap.runtime_paths import app_root, bundled_resource
 from geosnap.settings import SettingsError, ensure_config_file, load_settings
-from geosnap.tui.app import GeoSnapApp
 
 logger = logging.getLogger(__name__)
 
@@ -58,8 +57,8 @@ def parse_arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--verify",
         metavar="PROJECT_DIR",
-        help="check a project directory against its MANIFEST.sha256, the search-area hash "
-        "chain and the recorded source files; exit 0 match, 1 deviation, 2 call error",
+        help="check a project against its MANIFEST.sha256, both record chains and available "
+        "source files; exit 0 no deviation detected, 1 deviation, 2 call error",
     )
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     return parser.parse_args(argv)
@@ -79,6 +78,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def run_application() -> int:
+    # Help, version and verification need neither the terminal UI nor its dependencies.
+    from geosnap.tui.app import GeoSnapApp
+
     root = app_root()
     config_path = root / CONFIG_FILE_NAME
     # The log level comes from config.toml, so the log opens after it is read; the loader's

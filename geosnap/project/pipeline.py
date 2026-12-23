@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import platform
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, tzinfo
@@ -98,8 +99,8 @@ from geosnap.extraction.source_reader import SourceReadReport
 from geosnap.mapping.map_builder import (
     MapRenderContext,
     MapSource,
-    build_map_html,
     data_days_document,
+    iter_map_html,
     local_days_with_data,
     resolve_tile_layer,
 )
@@ -129,7 +130,7 @@ from geosnap.online.overpass import (
 from geosnap.project.case_place_input import CasePlacesFile
 from geosnap.project.csv_export import RejectedLineWriter, write_points_csv
 from geosnap.project.manifest import MANIFEST_FILE_NAME, write_manifest
-from geosnap.project.metadata import sha256_of_file, write_metadata
+from geosnap.project.metadata import atomic_text_output, sha256_of_file, write_metadata
 from geosnap.project.report_html import write_report
 from geosnap.project.workspace import (
     ProjectWorkspace,
@@ -449,7 +450,13 @@ def run_project(
         logger.error("Cannot create project directory %s: %s", workspace.directory, error)
         return ProjectResult(status=ProjectStatus.FAILED, error_message=str(error))
 
-    project_log = attach_project_log(workspace.log_path)
+    try:
+        project_log = attach_project_log(workspace.log_path)
+    except OSError as error:
+        logger.error("Cannot open project log %s: %s", workspace.log_path, error)
+        return ProjectResult(
+            status=ProjectStatus.FAILED, workspace=workspace, error_message=str(error)
+        )
     try:
         result = _run_in_workspace(
             request,
@@ -635,16 +642,14 @@ def _execute(
     result.map_points_total = len(map_points)
     result.map_points_rendered = len(selected)
     result.thinning_stride = stride
+    rendered = Counter(entry.point.source_id for entry in selected)
+    undated_rendered = Counter(record.source_id for record in undated_selected)
     for summary in result.sources:
         source_id = summary.descriptor.identifier
         summary.thinning_stride = strides.get(source_id, 1)
-        summary.map_points_rendered = sum(
-            1 for entry in selected if entry.point.source_id == source_id
-        )
+        summary.map_points_rendered = rendered[source_id]
         summary.undated_thinning_stride = undated_strides.get(source_id, 1)
-        summary.undated_rendered = sum(
-            1 for record in undated_selected if record.source_id == source_id
-        )
+        summary.undated_rendered = undated_rendered[source_id]
         if summary.undated_thinning_stride > 1:
             logger.warning(
                 "Map thinned the undated records of source '%s' to %d (stride %d)",
@@ -837,10 +842,7 @@ def _execute(
         tiles_attribution = settings.map.local_tiles_attribution
         tiles_max_zoom = settings.map.local_tiles_max_zoom
     result.tile_provider_used = tile_provider_key
-    map_points_by_source: dict[int, int] = {}
-    for map_point in map_points:
-        source_id = map_point.point.source_id
-        map_points_by_source[source_id] = map_points_by_source.get(source_id, 0) + 1
+    map_points_by_source = Counter(entry.point.source_id for entry in map_points)
     map_sources = tuple(
         MapSource(
             descriptor=summary.descriptor,
@@ -897,16 +899,14 @@ def _execute(
             )
             for source_id, points in points_by_source.items()
         },
-        days_with_data=len(local_days_with_data([entry.point for entry in annotated], display_tz)),
+        days_with_data=len({day for source in map_sources for day in source.data_days}),
     )
     map_analysis = {key: analysis_document[key] for key in MAP_ANALYSIS_KEYS}
     case_places_document = analysis_document["case_places"]
     assert case_places_document is None or isinstance(case_places_document, dict)
     map_analysis["case_places"] = case_places_map_document(case_places_document)
-    workspace.map_html_path.write_text(
-        build_map_html(selected, context, display_tz, analysis=map_analysis, places=places),
-        encoding="utf-8",
-    )
+    with atomic_text_output(workspace.map_html_path) as output:
+        output.writelines(iter_map_html(selected, context, display_tz, map_analysis, places))
 
     # A cancel request that arrived after the read still ends the run as cancelled; every
     # output above was written with the complete data, so nothing is discarded.

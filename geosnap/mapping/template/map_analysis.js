@@ -66,17 +66,13 @@
     return (Math.atan2(x, y) * 180 / Math.PI + 360) % 360;
   };
 
-  // Segments are keyed by source: line numbers repeat across sources.
-  var segmentIndex = {};
-  G.sources.forEach(function (source) {
-    var sourceAnalysis = G.sourceAnalysis(source.id);
-    (sourceAnalysis ? sourceAnalysis.segments : []).forEach(function (segment) {
-      segmentIndex[source.id + ":" + segment.from_line + "-" + segment.to_line] = segment;
-    });
-  });
+  // The analysed sequence is 1-based. Segment 0 joins records 1 and 2, even
+  // when an entire KML gx:Track shares a single placemark number. A skipped
+  // or excluded point must never borrow a different segment's figures.
   G.segmentBetween = function (pointA, pointB) {
-    if (pointA.s !== pointB.s) { return null; }
-    return segmentIndex[pointA.s + ":" + pointA.n + "-" + pointB.n] || null;
+    if (pointA.s !== pointB.s || !Number.isInteger(pointA.seq) || pointB.seq !== pointA.seq + 1) { return null; }
+    var analysis = G.sourceAnalysis(pointA.s);
+    return analysis && analysis.segments[pointA.seq - 1] || null;
   };
 
   var textTooltip = G.rowsElement;
@@ -133,16 +129,12 @@
   var ARROW_LIMIT = 1500;
   var NUMBER_LIMIT = 600;
 
-  // Consecutive points of one source; sequence numbers count within the source. `parts` names
-  // the layers to build (classes, arrows, numbers): each is rebuilt only while it is shown.
-  function drawSourceMovement(points, arrowStep, numberStep, parts) {
-    for (var i = 0; i < points.length - 1 && (parts.classes || parts.arrows); i++) {
-      var a = points[i], b = points[i + 1];
-      var segment = G.segmentBetween(a, b);
-      var movementClass = segment ? segment.movement_class : "unknown";
+  // The movement tooltip is only needed on hover, never for direction arrows.
+  function segmentTooltip(a, b, segment) {
+    return function () {
       var recordWord = G.recordNoun(a.s, true) + " ";
       var rows = segment
-        ? [["Source", G.sourceLabel(a.s)], ["Segment", recordWord + a.n + " → " + b.n], ["Class", movementClass],
+        ? [["Source", G.sourceLabel(a.s)], ["Segment", recordWord + a.n + " → " + b.n], ["Class", segment.movement_class],
            ["Distance", G.formatDistance(segment.distance_m)], ["Duration", G.formatDuration(segment.duration_seconds / 60)],
            ["Speed", G.formatSpeed(segment.speed_kmh)],
            ["Speed interval", segment.speed_low_kmh === undefined ? null
@@ -150,16 +142,25 @@
                 "none: an accuracy is not reported")],
            ["Bearing", segment.bearing_deg + "°"]]
         : [["Source", G.sourceLabel(a.s)], ["Segment", recordWord + a.n + " → " + b.n], ["Class", "not analysed (points between are hidden or excluded)"]];
-      // `var` is function-scoped, so the tooltip closure must capture this iteration's rows.
+      return textTooltip(rows);
+    };
+  }
+
+  // Consecutive points of one source; sequence numbers count within the source. `parts` names
+  // the layers to build (classes, arrows, numbers): each is rebuilt only while it is shown.
+  function drawSourceMovement(points, arrowStep, numberStep, parts) {
+    for (var i = 0; i < points.length - 1 && (parts.classes || parts.arrows); i++) {
+      if (!parts.classes && i % arrowStep !== 0) { continue; }
+      var a = points[i], b = points[i + 1];
+      var segment = G.segmentBetween(a, b);
       if (parts.classes) {
-        (function (segmentRows) {
-          L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {
-            color: CLASS_COLOURS[movementClass],
-            weight: movementClass === "implausible" ? 4 : 3,
-            opacity: 0.9,
-            dashArray: movementClass === "implausible" ? "6 6" : (segment ? null : "2 6")
-          }).bindRowsTooltip(function () { return textTooltip(segmentRows); }).addTo(classLayer);
-        })(rows);
+        var movementClass = segment ? segment.movement_class : "unknown";
+        L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {
+          color: CLASS_COLOURS[movementClass],
+          weight: movementClass === "implausible" ? 4 : 3,
+          opacity: 0.9,
+          dashArray: movementClass === "implausible" ? "6 6" : (segment ? null : "2 6")
+        }).bindRowsTooltip(segmentTooltip(a, b, segment)).addTo(classLayer);
       }
       if (parts.arrows && i % arrowStep === 0) {
         var bearing = segment ? segment.bearing_deg : G.bearingDegrees(a.lat, a.lon, b.lat, b.lon);
@@ -364,7 +365,7 @@
     if (jointParts.length) { G.map.fitBounds(L.latLngBounds(Array.prototype.concat.apply([], jointParts)).pad(0.2), { maxZoom: 17 }); }
     // Everything is drawn next to the encounter centre, also across the antimeridian.
     function latLngOf(point) { return [point.lat, G.longitudeNear(point.lon, encounter.lon)]; }
-    var start = Date.parse(encounter.start_utc) / 1000, end = Date.parse(encounter.end_utc) / 1000;
+    var start = G.utcSeconds(encounter.start_utc), end = G.utcSeconds(encounter.end_utc);
     var inside = {};
     [encounter.source_a, encounter.source_b].forEach(function (sourceId) {
       var colour = G.sourceColour(sourceId);

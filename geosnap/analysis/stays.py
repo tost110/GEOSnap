@@ -6,10 +6,11 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from datetime import timedelta
 
-from geosnap.analysis.geometry import haversine_distance_m
+from geosnap.analysis.geometry import geodesic_distance_m, haversine_distance_m
 from geosnap.analysis.models import Stay
 from geosnap.extraction.models import GeoPoint
 
@@ -63,7 +64,8 @@ def find_stays(
         step_seconds = abs((stay_end.timestamp_utc - neighbour.timestamp_utc).total_seconds())
         if step_seconds == 0:
             return False
-        step_m = haversine_distance_m(
+        # Use the same WGS84 step as the segment's implausible-speed check.
+        step_m = geodesic_distance_m(
             stay_end.latitude, stay_end.longitude, neighbour.latitude, neighbour.longitude
         )
         return step_m / step_seconds * 3.6 < implausible_speed_kmh
@@ -71,13 +73,13 @@ def find_stays(
     def close_candidate() -> None:
         if candidate_end == candidate_start:
             return
-        candidate = points[candidate_start:candidate_end]
         duration_minutes = (
-            candidate[-1].timestamp_utc - candidate[0].timestamp_utc
+            points[candidate_end - 1].timestamp_utc - points[candidate_start].timestamp_utc
         ).total_seconds() / 60
         if duration_minutes >= stop_min_minutes:
+            candidate = points[candidate_start:candidate_end]
             latitude = latitude_sum / len(candidate)
-            longitude = longitude_sum / len(candidate)
+            longitude = math.remainder(longitude_sum / len(candidate), 360.0)
             stays.append(
                 Stay(
                     identifier=len(stays) + 1,
@@ -120,7 +122,11 @@ def find_stays(
             if silence_seconds < gap_seconds and distance_m <= stop_radius_m:
                 candidate_end = index + 1
                 latitude_sum += point.latitude
-                longitude_sum += point.longitude
+                # Unwrap around the current centre: +179.9999 and -179.9999
+                # are neighbours, and their mean is on the antimeridian.
+                longitude_sum += centre_longitude + math.remainder(
+                    point.longitude - centre_longitude, 360.0
+                )
                 continue
             close_candidate()
         candidate_start = index

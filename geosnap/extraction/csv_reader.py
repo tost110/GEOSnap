@@ -101,6 +101,7 @@ from geosnap.extraction.models import (
     SourceFormatError,
 )
 from geosnap.extraction.reader_support import (
+    DECIMAL_PATTERN,
     FIELD_NAME_MAX_CHARS,
     FIELD_PARTS_MAX_CHARS,
     FIELD_VALUE_MAX_CHARS,
@@ -343,7 +344,6 @@ CAMEL_CASE_BOUNDARY = re.compile(r"(?<=[a-zäöüß])(?=[A-ZÄÖÜ])")
 LONE_DECIMAL_COMMA_PATTERN = re.compile(r"[+-]?\d+,\d+", re.ASCII)
 COMMA_PAIR_PATTERN = re.compile(r"[+-]?\d+(?:\.\d+)?\s*,\s*[+-]?\d+(?:\.\d+)?", re.ASCII)
 HEADER_UNIT_PATTERN = re.compile(r"\([^)]*\)|\[[^\]]*\]")
-DECIMAL_PATTERN = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)", re.ASCII)
 DECIMAL_COMMA_PATTERN = re.compile(r"[+-]?\d+,\d+", re.ASCII)
 UNIX_TIME_PATTERN = re.compile(r"\d+(?:\.\d+)?", re.ASCII)
 DAY_MONTH_YEAR_PATTERN = re.compile(
@@ -614,12 +614,16 @@ def column_labels(header: list[str]) -> list[str]:
     name_counts = Counter(header)
     labels = []
     for column_number, name in enumerate(header, start=1):
-        if not name:
-            labels.append(f"(column {column_number})")
-        elif name_counts[name] > 1:
-            labels.append(f"{name} (column {column_number})")
-        else:
+        if name and name_counts[name] == 1:
             labels.append(name)
+            continue
+        # A literal header may already look like a generated label. Reserve
+        # all raw names and end each generated label with its own column number.
+        suffix = f"(column {column_number})"
+        label = f"{name} {suffix}" if name else suffix
+        while label in name_counts:
+            label = f"{label} {suffix}"
+        labels.append(label)
     return labels
 
 
@@ -1381,25 +1385,27 @@ def detect_time_format(samples: list[str]) -> str:
     return ""
 
 
-def undecided_date_marks(preview: CsvPreview, mapping: CsvMapping) -> list[str]:
-    """Separator marks of sampled dates like 03/04/2026 for which the automatic format
-    has no day/month order in the mapping."""
+def date_marks_in_use(preview: CsvPreview, mapping: CsvMapping) -> frozenset[str]:
+    """Date separators that need an order, using the same combined cells as the reader."""
     if mapping.time_format != AUTOMATIC_TIME_FORMAT:
-        return []
+        return frozenset()
     samples = _timestamp_samples(preview, mapping.timestamp, mapping.time_of_day)
     samples += _timestamp_samples(preview, mapping.timestamp_end, mapping.time_of_day_end)
-    marks_needing_order = {needs_date_order(sample) for sample in samples}
-    return [
-        mark
-        for mark in DATE_MARKS
-        if mark in marks_needing_order and mark not in mapping.date_orders
-    ]
+    return frozenset(mark for sample in samples if (mark := needs_date_order(sample)))
+
+
+def undecided_date_marks(preview: CsvPreview, mapping: CsvMapping) -> list[str]:
+    """Sampled date separators for which the mapping still lacks an order."""
+    marks = date_marks_in_use(preview, mapping)
+    return [mark for mark in DATE_MARKS if mark in marks and mark not in mapping.date_orders]
 
 
 def mapping_problems(header: list[str], mapping: CsvMapping) -> list[str]:
     """Why the mapping cannot be used with this header; empty when it can."""
     problems: list[str] = []
     has_pair = bool(mapping.latitude and mapping.longitude)
+    if has_pair and mapping.latitude == mapping.longitude:
+        problems.append("latitude and longitude need two different columns")
     if not has_pair and not mapping.position:
         problems.append("no latitude/longitude or position column chosen")
     # No timestamp column: every row is read undated; the other time roles, the time
@@ -1754,8 +1760,10 @@ def _column_layout(header: list[str], mapping: CsvMapping) -> _ColumnLayout:
     }
     scaled_exponents = {}
     for role in (LATITUDE, LONGITUDE):
-        exponent = scaled_exponent(getattr(mapping, role))
-        if exponent is not None:
+        # A duplicate header has " (column n)" appended to the display label.
+        # The scale belongs to the original header cell.
+        index = role_indexes.get(role)
+        if index is not None and (exponent := scaled_exponent(header[index])) is not None:
             scaled_exponents[role] = exponent
     # The method column keeps its raw text in the note.
     mapped_indexes = {index for role, index in role_indexes.items() if role != "positioning_method"}

@@ -11,12 +11,14 @@ import math
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 from geosnap import APP_NAME, __version__
 from geosnap.analysis.encounters import Encounter, encounter_class_text
 from geosnap.analysis.models import SourceAnalysis, Stay
 from geosnap.extraction.models import SourceDescriptor, record_noun
+from geosnap.timezones import xml_utc_time
 
 GPX_NAMESPACE = "http://www.topografix.com/GPX/1/1"
 
@@ -25,13 +27,10 @@ def _tag(name: str) -> str:
     return f"{{{GPX_NAMESPACE}}}{name}"
 
 
-def _gpx_time(moment_utc: datetime) -> str:
-    return moment_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _coordinate(value: float) -> str:
-    """Full precision: a forensic export must not round the recorded position."""
-    return str(value)
+def xml_coordinate(value: float) -> str:
+    """Keep the original precision without exponent notation (GPX decimal)."""
+    text = str(value)
+    return format(Decimal(text), "f") if "e" in text else text
 
 
 def qualified_name(name: str, source_label: str, multiple_sources: bool) -> str:
@@ -114,9 +113,9 @@ def _waypoint(
     description: str,
 ) -> None:
     waypoint = ET.SubElement(
-        root, _tag("wpt"), {"lat": _coordinate(latitude), "lon": _coordinate(longitude)}
+        root, _tag("wpt"), {"lat": xml_coordinate(latitude), "lon": xml_coordinate(longitude)}
     )
-    ET.SubElement(waypoint, _tag("time")).text = _gpx_time(when)
+    ET.SubElement(waypoint, _tag("time")).text = xml_utc_time(when)
     ET.SubElement(waypoint, _tag("name")).text = name
     ET.SubElement(waypoint, _tag("desc")).text = description
 
@@ -132,7 +131,7 @@ def write_gpx(
     root = ET.Element(_tag("gpx"), {"version": "1.1", "creator": f"{APP_NAME} {__version__}"})
     metadata = ET.SubElement(root, _tag("metadata"))
     ET.SubElement(metadata, _tag("name")).text = project_name
-    ET.SubElement(metadata, _tag("time")).text = _gpx_time(generated_at_utc)
+    ET.SubElement(metadata, _tag("time")).text = xml_utc_time(generated_at_utc)
 
     # GPX 1.1 schema order: all waypoints precede the tracks.
     multiple_sources = len(sources) > 1
@@ -160,10 +159,10 @@ def write_gpx(
                     label,
                     multiple_sources,
                 ),
-                f"{_gpx_time(stay.arrive_utc)} to {_gpx_time(stay.leave_utc)}, "
+                f"{xml_utc_time(stay.arrive_utc)} to {xml_utc_time(stay.leave_utc)}, "
                 f"{stay.point_count} points, "
                 f"{record_range(entry.source, stay.first_line, stay.last_line)}; "
-                f"{stay_bounds_text(stay, _gpx_time)}",
+                f"{stay_bounds_text(stay, xml_utc_time)}",
             )
     for encounter in encounters:
         _waypoint(
@@ -173,7 +172,7 @@ def write_gpx(
             encounter.start_utc,
             f"Encounter {encounter.identifier}: {labels.get(encounter.source_a, '')} + "
             f"{labels.get(encounter.source_b, '')}, {encounter.duration_minutes:.0f} min",
-            f"{_gpx_time(encounter.start_utc)} to {_gpx_time(encounter.end_utc)}, "
+            f"{xml_utc_time(encounter.start_utc)} to {xml_utc_time(encounter.end_utc)}, "
             f"closest {encounter.min_distance_m:.0f} m, {encounter_offsets_text(encounter)}, "
             + encounter_class_text(encounter.movement, encounter.coincided_within_accuracy_only),
         )
@@ -188,9 +187,9 @@ def write_gpx(
             track_point = ET.SubElement(
                 track_segment,
                 _tag("trkpt"),
-                {"lat": _coordinate(point.latitude), "lon": _coordinate(point.longitude)},
+                {"lat": xml_coordinate(point.latitude), "lon": xml_coordinate(point.longitude)},
             )
-            ET.SubElement(track_point, _tag("time")).text = _gpx_time(point.timestamp_utc)
+            ET.SubElement(track_point, _tag("time")).text = xml_utc_time(point.timestamp_utc)
             # GPX 1.1 schema order: name precedes desc. The record's own name goes to
             # <name>; its description follows the accuracy and the record reference,
             # marked "record note:" so that it cannot pose as GEOSnap's own text.

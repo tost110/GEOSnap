@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 
 from geosnap.analysis.geometry import geodesic_distance_and_bearing
 from geosnap.analysis.models import Segment
@@ -296,7 +297,7 @@ def build_segments(
     the source (all its dated records); by default that of ``points``."""
     resolution = time_resolution if time_resolution is not None else time_resolution_seconds(points)
     segments: list[Segment] = []
-    for start, end in zip(points, points[1:], strict=False):
+    for start, end in pairwise(points):
         distance_m, bearing_deg = geodesic_distance_and_bearing(
             start.latitude, start.longitude, end.latitude, end.longitude
         )

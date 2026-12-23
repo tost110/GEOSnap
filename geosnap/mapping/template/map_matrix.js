@@ -46,19 +46,8 @@
   // then the places of one source by total dwell; the cap keeps every case place and the
   // longest dwell. tests/test_map_matrix.py runs this block in node against the Python
   // result. No DOM, no Leaflet.
-  // Microseconds since the epoch. Date.parse keeps only milliseconds, while the readers
-  // keep microseconds: parsed with it, two visits 1 us apart would touch and the map would
-  // claim a simultaneous visit that the report denies. Microsecond counts of present-day
-  // dates stay below 2^53, so they are exact integers here.
-  var FRACTION_OF_A_SECOND = /\.(\d+)/;
-  function utcMicroseconds(iso) {
-    var fraction = FRACTION_OF_A_SECOND.exec(iso);
-    if (fraction === null) { return Date.parse(iso) * 1000; }
-    var whole = iso.slice(0, fraction.index) + iso.slice(fraction.index + fraction[0].length);
-    // Six digits exactly: ".5" is 500000 us, a longer fraction than the readers keep is cut.
-    return Date.parse(whole) * 1000 + Number((fraction[1] + "000000").slice(0, 6));
-  }
-  function utcSeconds(iso) { return utcMicroseconds(iso) / 1e6; }
+  var utcMicroseconds = G.utcMicroseconds;
+  var utcSeconds = G.utcSeconds;
   // Minutes between two ISO timestamps, computed as Python does it (seconds, then minutes).
   function minutesBetween(fromIso, toIso) {
     return (utcMicroseconds(toIso) - utcMicroseconds(fromIso)) / 1e6 / 60;

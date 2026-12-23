@@ -17,7 +17,6 @@ from textual.widgets import Button, DataTable, Input, Label, Select, Static
 
 from geosnap.extraction.coordinate_text import LAT_LON, LON_LAT, POSITION_ORDER_LABELS
 from geosnap.extraction.csv_reader import (
-    AUTOMATIC_TIME_FORMAT,
     COLUMN_ROLES,
     DATE_ORDER_FIELDS,
     TIME_FORMAT_LABELS,
@@ -27,6 +26,7 @@ from geosnap.extraction.csv_reader import (
     canonical_zone_name,
     check_preview_rows,
     column_labels,
+    date_marks_in_use,
     mapping_problems,
     parse_timestamp,
     preview_problem,
@@ -35,7 +35,7 @@ from geosnap.extraction.csv_reader import (
     suggest_mapping_with_reasons,
     unconfirmed_assumptions,
 )
-from geosnap.extraction.timestamp_text import DATE_ORDER_LABELS, date_order_evidence
+from geosnap.extraction.timestamp_text import DATE_ORDER_LABELS
 from geosnap.tui.widgets import ZoneField
 
 PREVIEW_CELL_MAX_CHARS = 24
@@ -85,20 +85,6 @@ EXPLAINED_SUGGESTION_KEYS = (*COLUMN_ROLES, "time_format")
 def suggest_columns(preview: CsvPreview, default_zone: str) -> MappingSuggestion:
     """The reader's suggestion for the preview with the evidence the dialog explains."""
     return suggest_mapping_with_reasons(preview, default_zone)
-
-
-def date_marks_in_use(preview: CsvPreview, mapping: CsvMapping) -> frozenset[str]:
-    """Separator marks of the sampled dates in the mapping's date columns whose
-    day/month order matters under the automatic format (none for a fixed format, which
-    settles the order itself); follows the columns as the examiner changes them."""
-    if mapping.time_format != AUTOMATIC_TIME_FORMAT:
-        return frozenset()
-    marks: set[str] = set()
-    for role in ("timestamp", "timestamp_end"):
-        column = mapping_role(mapping, role)
-        if column:
-            marks.update(date_order_evidence(preview.column_samples(column)))
-    return frozenset(marks)
 
 
 def zone_assumption(zone: str, zone_origin: str) -> str | None:

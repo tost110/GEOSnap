@@ -65,8 +65,13 @@ def offset_minutes(moment_utc: datetime, display_tz: tzinfo | None) -> int:
 
 
 def local_iso_with_offset(moment_utc: datetime, display_tz: tzinfo | None) -> str:
-    """Wall-clock time with its offset, e.g. '2026-10-25T02:30:00+02:00' (whole seconds)."""
-    return to_display_time(moment_utc, display_tz).isoformat(timespec="seconds")
+    """Wall-clock time with its offset and any recorded fractional seconds."""
+    return to_display_time(moment_utc, display_tz).isoformat()
+
+
+def xml_utc_time(moment_utc: datetime) -> str:
+    """UTC for GPX and KML, preserving sub-second differences between records."""
+    return moment_utc.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _zone_state(epoch_seconds: int, display_tz: tzinfo | None) -> tuple[int, str]:

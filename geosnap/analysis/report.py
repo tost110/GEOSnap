@@ -296,7 +296,7 @@ def _segment_document(segment: Segment) -> dict[str, object]:
         "start_utc": segment.start_utc.isoformat(),
         "end_utc": segment.end_utc.isoformat(),
         "distance_m": round(segment.distance_m, 1),
-        "duration_seconds": round(segment.duration_seconds, 1),
+        "duration_seconds": segment.duration_seconds,
         "speed_kmh": None if segment.speed_kmh is None else round(segment.speed_kmh, 1),
         # Bounds are rounded outwards.
         "speed_low_kmh": None

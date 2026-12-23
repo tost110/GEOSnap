@@ -3,10 +3,10 @@
 # This code is licensed under the MIT License (see LICENSE for details).
 
 """Check a project directory against its manifest, the hash chain of every record chain
-directory (search_areas/) and the source files recorded in metadata.json (GEOSnap --verify).
+directory and the source files recorded in metadata.json (GEOSnap --verify).
 
 Output is plain text with ASCII status words so it reads on any Windows console; control
-characters in names are printed escaped. Exit codes: 0 everything matches, 1 at least one
+characters in names are printed escaped. Exit codes: 0 no detected deviation, 1 at least one
 deviation, 2 the call itself failed.
 
 A record chain is not covered by the manifest and carries no key: a chain removed or
@@ -25,17 +25,16 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, BinaryIO, TextIO
 
 from geosnap import APP_NAME, __version__
 from geosnap.project.manifest import (
     MANIFEST_FILE_NAME,
     RECORD_CHAIN_DIR_NAMES,
-    covered_relative_paths,
     is_link,
+    is_manifest_covered,
     parse_manifest_line,
     scan_directory,
-    unexpected_project_entries,
 )
 from geosnap.project.metadata import sha256_of_file
 from geosnap.project.workspace import (
@@ -138,6 +137,12 @@ class VerificationReport:
         return self._chain(SEARCH_AREAS_DIR_NAME).problems
 
     @property
+    def sources_fully_checked(self) -> bool:
+        return bool(self.source_checks) and all(
+            check.status in (STATUS_OK, STATUS_MISMATCH) for check in self.source_checks
+        )
+
+    @property
     def deviation_count(self) -> int:
         failing_statuses = {STATUS_MISMATCH, STATUS_MISSING, STATUS_EXTRA, STATUS_UNREADABLE}
         checks = self.file_checks + self.source_checks
@@ -160,7 +165,13 @@ def verify_project(project_dir: Path) -> VerificationReport:
     if not project_dir.is_dir():
         raise VerificationUsageError(f"{project_dir} is not a directory")
     manifest_path = project_dir / MANIFEST_FILE_NAME
-    if not manifest_path.is_file():
+    try:
+        manifest_status = manifest_path.lstat()
+    except FileNotFoundError:
+        manifest_status = None
+    if manifest_status is not None and is_link(manifest_status):
+        raise VerificationUsageError(f"{manifest_path} is a link; not read")
+    if manifest_status is None or not stat.S_ISREG(manifest_status.st_mode):
         raise VerificationUsageError(
             f"{project_dir} has no {MANIFEST_FILE_NAME}: not a {APP_NAME} project directory, "
             "or the run did not finish"
@@ -168,7 +179,6 @@ def verify_project(project_dir: Path) -> VerificationReport:
     manifest_bytes = manifest_path.read_bytes()
     report = VerificationReport(project_dir, hashlib.sha256(manifest_bytes).hexdigest())
     _check_manifest(project_dir, manifest_bytes, report)
-    report.reopen_log_present = (project_dir / REOPEN_LOG_NAME).is_file()
     for dir_name in RECORD_CHAIN_DIR_NAMES:
         report.record_chains.append(
             check_record_chain(project_dir, dir_name, RECORD_CHAIN_TITLES[dir_name])
@@ -177,12 +187,11 @@ def verify_project(project_dir: Path) -> VerificationReport:
         check.subject == METADATA_FILE_NAME and check.status == STATUS_OK
         for check in report.file_checks
     )
-    if metadata_matches_manifest:
+    if metadata_matches_manifest and not report.manifest_problems:
         _check_sources(project_dir / METADATA_FILE_NAME, report)
     else:
         report.source_note = (
-            f"not checked: {METADATA_FILE_NAME} does not match the manifest, "
-            "so its recorded paths are not trusted"
+            f"not checked: {METADATA_FILE_NAME} could not be verified against a valid manifest"
         )
     return report
 
@@ -192,7 +201,7 @@ def run_verify(path_text: str, out: TextIO) -> int:
     try:
         report = verify_project(Path(path_text))
     except (VerificationUsageError, OSError) as error:
-        out.write(f"ERROR: {error}\n")
+        out.write(printable_text(f"ERROR: {error}") + "\n")
         return EXIT_USAGE
     for line in render_report(report):
         out.write(line + "\n")
@@ -228,6 +237,8 @@ def render_report(report: VerificationReport) -> list[str]:
     deviations = report.deviation_count
     if deviations:
         lines.append(f"RESULT: DEVIATION - {deviations} problem(s) found")
+    elif not report.sources_fully_checked:
+        lines.append("RESULT: OK - project files match, source verification incomplete")
     else:
         lines.append("RESULT: OK - everything matches")
     lines.extend(_case_file_comparison_line(chain) for chain in report.record_chains)
@@ -311,24 +322,41 @@ def _check_manifest(project_dir: Path, manifest_bytes: bytes, report: Verificati
     except UnicodeDecodeError as error:
         report.manifest_problems.append(f"{MANIFEST_FILE_NAME} is not UTF-8 text: {error}")
         return
+    # Compare only names found by the non-following walk. Checking just the last
+    # path component with lstat() would still follow links in parent directories.
+    scan = scan_directory(project_dir, RECORD_CHAIN_DIR_NAMES)
+    regular = set(scan.regular_files)
+    unexpected = {entry.relative_path: entry.kind for entry in scan.unexpected_entries}
+    report.reopen_log_present = REOPEN_LOG_NAME in regular
     for line_number, line in enumerate(manifest_text.splitlines(), start=1):
         if not line.strip():
             continue
         entry = parse_manifest_line(line)
-        if entry is None:
+        if entry is None or not is_manifest_covered(entry[1]):
             report.manifest_problems.append(f"line {line_number}: {line!r}")
             continue
         expected_sha256, relative_path = entry
+        if relative_path in listed:
+            report.manifest_problems.append(f"line {line_number}: duplicate {relative_path!r}")
+            continue
         listed.add(relative_path)
+        if relative_path not in regular:
+            reason = unexpected.get(relative_path)
+            report.file_checks.append(
+                FileCheck(STATUS_MISMATCH if reason else STATUS_MISSING, relative_path, reason or "")
+            )
+            continue
         report.file_checks.append(
             _compare_file(
                 project_dir / relative_path, relative_path, expected_sha256, follow_links=False
             )
         )
-    for relative_path in covered_relative_paths(project_dir):
-        if relative_path not in listed:
+    if not listed and not report.manifest_problems:
+        report.manifest_problems.append(f"{MANIFEST_FILE_NAME} lists no files")
+    for relative_path in scan.regular_files:
+        if is_manifest_covered(relative_path) and relative_path not in listed:
             report.file_checks.append(FileCheck(STATUS_EXTRA, relative_path))
-    for unexpected_entry in unexpected_project_entries(project_dir):
+    for unexpected_entry in scan.unexpected_entries:
         if unexpected_entry.relative_path not in listed:
             report.file_checks.append(
                 FileCheck(STATUS_EXTRA, unexpected_entry.relative_path, unexpected_entry.kind)
@@ -350,39 +378,8 @@ def check_record_chain(project_dir: Path, dir_name: str, title: str) -> RecordCh
     scan = scan_directory(chain_dir)
     recorded_names: set[str] = set()
     if SEARCH_AREA_RECORDS_NAME in scan.regular_files:
-        raw_lines = (chain_dir / SEARCH_AREA_RECORDS_NAME).read_bytes().split(b"\n")
-        if raw_lines and raw_lines[-1] == b"":
-            raw_lines.pop()
-        if raw_lines:
-            chain.last_line_sha256 = hashlib.sha256(raw_lines[-1]).hexdigest()
-        previous_line: bytes | None = None
-        for line_number, raw_line in enumerate(raw_lines, start=1):
-            expected_previous = (
-                GENESIS_PREVIOUS_LINE_SHA256
-                if previous_line is None
-                else hashlib.sha256(previous_line).hexdigest()
-            )
-            previous_line = raw_line
-            chain.record_count += 1
-            record = _parse_record(raw_line)
-            if isinstance(record, str):
-                chain.problems.append(f"line {line_number}: {record}")
-                continue
-            if record["previous_line_sha256"] != expected_previous:
-                chain.problems.append(
-                    f"CHAIN BROKEN at line {line_number}: previous_line_sha256 does not match "
-                    + ("the start value" if line_number == 1 else f"line {line_number - 1}")
-                )
-            for name, expected_sha256 in record["files"].items():
-                if not _is_plain_file_name(name):
-                    chain.problems.append(f"line {line_number}: invalid file name {name!r}")
-                    continue
-                recorded_names.add(name)
-                chain.file_checks.append(
-                    _compare_file(
-                        chain_dir / name, f"{dir_name}/{name}", expected_sha256, follow_links=False
-                    )
-                )
+        with (chain_dir / SEARCH_AREA_RECORDS_NAME).open("rb") as records:
+            _check_records(records, chain_dir, chain, recorded_names)
     for relative_path in scan.regular_files:
         if relative_path not in (SEARCH_AREA_RECORDS_NAME, CHAIN_LOCK_FILE_NAME) and (
             relative_path not in recorded_names
@@ -398,22 +395,57 @@ def check_record_chain(project_dir: Path, dir_name: str, title: str) -> RecordCh
     return chain
 
 
+def _check_records(
+    records: BinaryIO, chain_dir: Path, chain: RecordChainReport, recorded_names: set[str]
+) -> None:
+    """Keep only the current line and the previous digest, even for long chains."""
+    for line_number, line in enumerate(records, start=1):
+        if not line.endswith(b"\n"):
+            chain.problems.append(f"line {line_number}: missing final line feed")
+        raw_line = line.removesuffix(b"\n")
+        expected_previous = chain.last_line_sha256 or GENESIS_PREVIOUS_LINE_SHA256
+        chain.last_line_sha256 = hashlib.sha256(raw_line).hexdigest()
+        chain.record_count += 1
+        record = _parse_record(raw_line)
+        if isinstance(record, str):
+            chain.problems.append(f"line {line_number}: {record}")
+            continue
+        if record["previous_line_sha256"] != expected_previous:
+            chain.problems.append(
+                f"CHAIN BROKEN at line {line_number}: previous_line_sha256 does not match "
+                + ("the start value" if line_number == 1 else f"line {line_number - 1}")
+            )
+        for name, expected_sha256 in record["files"].items():
+            if not _is_plain_file_name(name):
+                chain.problems.append(f"line {line_number}: invalid file name {name!r}")
+                continue
+            if name in recorded_names:
+                chain.problems.append(f"line {line_number}: file already recorded: {name!r}")
+                continue
+            recorded_names.add(name)
+            chain.file_checks.append(
+                _compare_file(
+                    chain_dir / name, f"{chain.dir_name}/{name}", expected_sha256, follow_links=False
+                )
+            )
+
+
 def _parse_record(raw_line: bytes) -> dict[str, Any] | str:
     """The record of one records.jsonl line, or the reason it is unusable."""
     try:
         record = json.loads(raw_line.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+    except ValueError as error:
         return f"not a JSON record ({error})"
     except RecursionError:
         return "not a JSON record (nested too deeply)"
     if not isinstance(record, dict):
         return "not a JSON object"
     previous = record.get("previous_line_sha256")
-    if not isinstance(previous, str) or not SHA256_PATTERN.match(previous):
+    if not isinstance(previous, str) or not SHA256_PATTERN.fullmatch(previous):
         return "previous_line_sha256 missing or not a SHA-256"
     files = record.get("files")
-    if not isinstance(files, dict) or not all(
-        isinstance(name, str) and isinstance(digest, str) and SHA256_PATTERN.match(digest)
+    if not isinstance(files, dict) or not files or not all(
+        isinstance(name, str) and isinstance(digest, str) and SHA256_PATTERN.fullmatch(digest)
         for name, digest in files.items()
     ):
         return "files missing or not a mapping of file name to SHA-256"
@@ -424,7 +456,7 @@ def _is_plain_file_name(name: str) -> bool:
     return (
         bool(name)
         and name not in (".", "..", SEARCH_AREA_RECORDS_NAME, CHAIN_LOCK_FILE_NAME)
-        and not any(character in name for character in "/\\:")
+        and not any(character in name for character in "/\\:\x00")
     )
 
 
@@ -444,8 +476,11 @@ def _check_sources(metadata_path: Path, report: VerificationReport) -> None:
         return
     if not sources:
         report.source_note = f"none recorded in {METADATA_FILE_NAME}"
-    for source in sources:
+    for index, source in enumerate(sources, start=1):
         if not isinstance(source, dict):
+            report.source_checks.append(
+                FileCheck(STATUS_UNREADABLE, f"source entry {index}", "invalid source metadata")
+            )
             continue
         path_text = str(source.get("path", ""))
         subject = f"source {source.get('id')} '{source.get('label')}': {path_text}"
@@ -453,6 +488,10 @@ def _check_sources(metadata_path: Path, report: VerificationReport) -> None:
         if not isinstance(recorded_sha256, str):
             report.source_checks.append(
                 FileCheck(STATUS_NOT_RECORDED, subject, "no hash recorded for this source")
+            )
+        elif "\x00" in path_text or not SHA256_PATTERN.fullmatch(recorded_sha256):
+            report.source_checks.append(
+                FileCheck(STATUS_UNREADABLE, subject, "invalid source path or SHA-256")
             )
         elif NETWORK_OR_DEVICE_PATH_PATTERN.match(path_text):
             report.source_checks.append(

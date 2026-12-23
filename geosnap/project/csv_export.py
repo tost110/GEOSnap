@@ -70,7 +70,7 @@ def write_points_csv(
                     point.longitude_accuracy_m,
                     point.accuracy_radius_m,
                     point.timestamp_utc.isoformat(),
-                    local_time.isoformat(timespec="seconds"),
+                    local_time.isoformat(),
                     display_zone_label(local_time, display_zone),
                     entry.duplicate_count,
                     point.source_id,

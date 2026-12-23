@@ -187,6 +187,12 @@ def write_gaps_csv(path: Path, sources: Sequence[SourceAnalysis], display_tz: tz
     return written
 
 
+def _seconds(value: float, minimum_decimals: int) -> str:
+    """Keep the usual column precision unless the records need more digits."""
+    whole, fraction = f"{value:.6f}".split(".")
+    return whole + "." + fraction.rstrip("0").ljust(minimum_decimals, "0")
+
+
 def write_segments_csv(path: Path, sources: Sequence[SourceAnalysis]) -> int:
     written = 0
     with path.open("w", encoding=CSV_ENCODING, newline="") as csv_file:
@@ -203,7 +209,7 @@ def write_segments_csv(path: Path, sources: Sequence[SourceAnalysis]) -> int:
                         segment.start_utc.isoformat(),
                         segment.end_utc.isoformat(),
                         f"{segment.distance_m:.1f}",
-                        f"{segment.duration_seconds:.1f}",
+                        _seconds(segment.duration_seconds, 1),
                         "" if segment.speed_kmh is None else f"{segment.speed_kmh:.1f}",
                         ""
                         if segment.speed_low_kmh is None
@@ -261,8 +267,8 @@ def write_encounters_csv(
                     f"{encounter.displacement_m:.1f}",
                     f"{encounter.path_excluded_m:.1f}",
                     encounter.implausible_steps,
-                    f"{encounter.min_time_offset_seconds:.3f}",
-                    f"{encounter.closest_pair_offset_seconds:.3f}",
+                    _seconds(encounter.min_time_offset_seconds, 3),
+                    _seconds(encounter.closest_pair_offset_seconds, 3),
                     "true" if encounter.coincided_within_accuracy_only else "false",
                     f"{encounter.time_ambiguity_seconds:.0f}",
                 ]

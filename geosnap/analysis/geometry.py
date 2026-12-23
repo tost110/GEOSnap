@@ -29,12 +29,21 @@ def haversine_distance_m(
     """Distance in metres along the great circle between two positions (proximity tests)."""
     phi_1 = math.radians(latitude_1)
     phi_2 = math.radians(latitude_2)
-    delta_phi = math.radians(latitude_2 - latitude_1)
-    delta_lambda = math.radians(longitude_2 - longitude_1)
-    chord = (
-        math.sin(delta_phi / 2) ** 2
-        + math.cos(phi_1) * math.cos(phi_2) * math.sin(delta_lambda / 2) ** 2
+    return haversine_from_deltas_m(
+        latitude_2 - latitude_1, longitude_2 - longitude_1, math.cos(phi_1) * math.cos(phi_2)
     )
+
+
+def haversine_from_deltas_m(
+    latitude_delta: float, longitude_delta: float, cosine_product: float
+) -> float:
+    """Great-circle distance given degree differences and the product of both latitude
+    cosines. The encounter sweep reuses the cosines for many pairs."""
+    dy = math.sin(math.radians(latitude_delta) / 2)
+    dx = math.sin(math.radians(longitude_delta) / 2)
+    chord = dy * dy + cosine_product * (dx * dx)
+    if chord >= 1.0:  # Rounding at antipodes.
+        return math.pi * EARTH_RADIUS_M
     return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(chord))
 
 
@@ -42,6 +51,8 @@ def geodesic_distance_m(
     latitude_1: float, longitude_1: float, latitude_2: float, longitude_2: float
 ) -> float:
     """Length in metres of the WGS84 geodesic between two positions."""
+    if latitude_1 == latitude_2 and longitude_1 == longitude_2:
+        return 0.0
     distance: float = _WGS84.Inverse(
         latitude_1, longitude_1, latitude_2, longitude_2, Geodesic.DISTANCE
     )["s12"]
@@ -53,6 +64,8 @@ def geodesic_distance_and_bearing(
 ) -> tuple[float, float]:
     """WGS84 geodesic length (m) and initial azimuth (0-360, clockwise from north). Two
     identical positions have no direction and get 0."""
+    if latitude_1 == latitude_2 and longitude_1 == longitude_2:
+        return 0.0, 0.0
     line = _WGS84.Inverse(latitude_1, longitude_1, latitude_2, longitude_2, _DISTANCE_AND_AZIMUTH)
     distance: float = line["s12"]
     if distance == 0.0:

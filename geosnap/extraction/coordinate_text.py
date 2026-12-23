@@ -38,7 +38,12 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlsplit
 
-from geosnap.extraction.reader_support import NUMBER_TOO_LONG_REASON, bounded_int, excerpt
+from geosnap.extraction.reader_support import (
+    DECIMAL_PATTERN,
+    NUMBER_TOO_LONG_REASON,
+    bounded_int,
+    excerpt,
+)
 from geosnap.extraction.utm_mgrs import parse_mgrs, parse_utm
 
 DECIMAL_DEGREES = "decimal degrees"
@@ -84,8 +89,7 @@ _CHARACTER_EQUIVALENTS = str.maketrans(
 )
 # Upper case of the same length, so that positions in both texts agree.
 _UPPER_CASE = str.maketrans("abcdefghijklmnopqrstuvwxyzü", "ABCDEFGHIJKLMNOPQRSTUVWXYZÜ")
-_NUMBER = r"[+-]?(?:\d+\.?\d*|\.\d+)"
-_PLAIN_DECIMAL_PATTERN = re.compile(_NUMBER, re.ASCII)
+_NUMBER = DECIMAL_PATTERN.pattern
 _PLAIN_PAIR_PATTERN = re.compile(rf"({_NUMBER})(?:\s*[,;]\s*|\s+)({_NUMBER})", re.ASCII)
 _PART = r"\d{1,3}(?:\.\d*|,\d+)?"
 _MINOR_PART = r"\d{1,2}(?:\.\d*|,\d+)?"
@@ -236,7 +240,7 @@ def parse_position(text: str, order: str = LAT_LON) -> ParsedPosition | str:
 
 def _parse_single_axis(text: str, axis: str) -> ParsedAngle | str:
     cleaned = text.strip()
-    if _PLAIN_DECIMAL_PATTERN.fullmatch(cleaned):
+    if DECIMAL_PATTERN.fullmatch(cleaned):
         degrees = float(cleaned)
         return _range_problem(degrees, axis) or ParsedAngle(degrees, DECIMAL_DEGREES)
     if not cleaned:
@@ -436,7 +440,7 @@ def _map_url_position(url: str) -> ParsedPosition | str:
             return _checked_position(float(pair[1]), float(pair[2]), MAP_URL)
     elif marker_latitudes and marker_longitudes:
         latitude_text, longitude_text = marker_latitudes[0].strip(), marker_longitudes[0].strip()
-        if _PLAIN_DECIMAL_PATTERN.fullmatch(latitude_text) and _PLAIN_DECIMAL_PATTERN.fullmatch(
+        if DECIMAL_PATTERN.fullmatch(latitude_text) and DECIMAL_PATTERN.fullmatch(
             longitude_text
         ):
             return _checked_position(float(latitude_text), float(longitude_text), MAP_URL)

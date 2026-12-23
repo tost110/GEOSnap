@@ -17,7 +17,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import re
 import xml.etree.ElementTree as ET
 import xml.parsers.expat as expat
 from collections.abc import Callable
@@ -33,6 +32,7 @@ from geosnap.extraction.models import (
     SourceFormatError,
 )
 from geosnap.extraction.reader_support import (
+    DECIMAL_PATTERN,
     ORIGINAL_RECORD_MAX_CHARS,
     XmlPrologInspector,
     checked_position,
@@ -64,8 +64,6 @@ EMPTY_TIMESTAMP_REASON = "empty timestamp"
 NOTE_MAX_CHARS = 500
 NOTE_SEPARATOR = " · "
 NO_FIX_NOTE = tool_note("GPX fix: none (no position fix)")
-# Plain decimal degrees as GPX defines them; letters stay out so "nan"/"inf" are refused.
-DECIMAL_DEGREES_PATTERN = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)", re.ASCII)
 
 
 class GpxFormatError(SourceFormatError):
@@ -312,8 +310,8 @@ def _position(element: ET.Element) -> tuple[float, float] | str:
         return "missing lat or lon attribute"
     latitude_text, longitude_text = latitude_text.strip(), longitude_text.strip()
     if not (
-        DECIMAL_DEGREES_PATTERN.fullmatch(latitude_text)
-        and DECIMAL_DEGREES_PATTERN.fullmatch(longitude_text)
+        DECIMAL_PATTERN.fullmatch(latitude_text)
+        and DECIMAL_PATTERN.fullmatch(longitude_text)
     ):
         return f"unparsable coordinates: {excerpt(f'{latitude_text} {longitude_text}')}"
     return checked_position(float(latitude_text), float(longitude_text))

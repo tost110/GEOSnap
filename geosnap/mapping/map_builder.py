@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
@@ -418,10 +418,36 @@ def build_zone_transitions(
     return zone_transitions(display_tz, start_utc, end_utc)
 
 
-def serialize_payload(document: dict[str, object]) -> str:
+def serialize_payload(document: object) -> str:
     """JSON that is safe inside a <script> block: every '<' becomes a unicode escape."""
     serialized = json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     return serialized.replace("<", "\\u003c")
+
+
+def _payload_parts(value: object) -> Iterator[str]:
+    """Keep the JSON encoder's temporary strings bounded for long point/segment lists.
+
+    Only walk the outer dictionaries. Encode batches of complete rows with the same
+    encoder and script escaping as the in-memory payload, including any nested values.
+    """
+    batch_size = 512
+    if isinstance(value, dict):
+        yield "{"
+        for index, (key, item) in enumerate(value.items()):
+            if index:
+                yield ","
+            yield serialize_payload(str(key)) + ":"
+            yield from _payload_parts(item)
+        yield "}"
+    elif isinstance(value, list) and len(value) > batch_size:
+        yield "["
+        for start in range(0, len(value), batch_size):
+            if start:
+                yield ","
+            yield serialize_payload(value[start : start + batch_size])[1:-1]
+        yield "]"
+    else:
+        yield serialize_payload(value)
 
 
 def _read_resource(relative_path: str) -> str:
@@ -437,16 +463,21 @@ def _read_template(file_name: str) -> str:
     return template_text
 
 
-def _fill_template(template: str, replacements: dict[str, str]) -> str:
-    """Substitute every token exactly once; inserted content is never scanned again."""
-
-    def lookup(match: re.Match[str]) -> str:
+def _template_parts(template: str, replacements: dict[str, str | Iterator[str]]) -> Iterator[str]:
+    """Emit the large payload separately. Never scan inserted data for template tokens."""
+    start = 0
+    for match in TEMPLATE_TOKEN.finditer(template):
         token = match.group(0)
         if token not in replacements:
             raise KeyError(f"Template token without replacement: {token}")
-        return replacements[token]
-
-    return TEMPLATE_TOKEN.sub(lookup, template)
+        yield template[start : match.start()]
+        replacement = replacements[token]
+        if isinstance(replacement, str):
+            yield replacement
+        else:
+            yield from replacement
+        start = match.end()
+    yield template[start:]
 
 
 def build_places_payload(
@@ -477,7 +508,18 @@ def build_map_html(
     analysis: dict[str, object] | None = None,
     places: Mapping[str, Sequence[Place]] | None = None,
 ) -> str:
-    """Fill the template with vendored libraries, own scripts and the serialized payload."""
+    """Return a complete page for callers that need it in memory."""
+    return "".join(iter_map_html(points, context, display_tz, analysis, places))
+
+
+def iter_map_html(
+    points: Sequence[AnnotatedPoint],
+    context: MapRenderContext,
+    display_tz: tzinfo | None,
+    analysis: dict[str, object] | None = None,
+    places: Mapping[str, Sequence[Place]] | None = None,
+) -> Iterator[str]:
+    """Yield the offline page in parts so its scripts and data need no combined copy."""
     overpass_for_browser = context.overpass_endpoint if context.online_enabled else None
     fallback_for_browser = (
         context.overpass_fallback_endpoint if overpass_for_browser else None
@@ -543,12 +585,12 @@ def build_map_html(
             "place_catalogue": catalogue_document(),
         },
     }
-    replacements = {
+    replacements: dict[str, str | Iterator[str]] = {
         "__CSP__": csp_policy_for(context.tile_source, overpass_for_browser, fallback_for_browser),
         "__TITLE__": html.escape(f"GEOSnap – {context.project_name}"),
         "__LEAFLET_CSS__": _read_resource(f"{VENDOR_DIR}/leaflet.css"),
         "__MAP_CSS__": _read_template("map.css"),
-        "__PAYLOAD__": serialize_payload(document),
+        "__PAYLOAD__": _payload_parts(document),
         "__LEAFLET_JS__": _read_resource(f"{VENDOR_DIR}/leaflet.js"),
         "__HEAT_JS__": _read_resource(f"{VENDOR_DIR}/leaflet-heat.js"),
         "__GEODESIC_JS__": _read_resource(f"{VENDOR_DIR}/geographiclib-geodesic.min.js"),
@@ -565,4 +607,4 @@ def build_map_html(
         "__MAP_TIMELINE_JS__": _read_template("map_timeline.js"),
     }
     page = _read_resource(f"{TEMPLATE_DIR}/map.html")
-    return _fill_template(page, replacements)
+    return _template_parts(page, replacements)
