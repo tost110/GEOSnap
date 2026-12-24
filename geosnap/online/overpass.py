@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -17,8 +18,11 @@ from geosnap.analysis.geometry import haversine_distance_m
 from geosnap.analysis.models import AnalysisReport
 from geosnap.online.http_client import OnlineClient, OnlineResponse
 from geosnap.online.place_catalogue import (
+    HINT_RULES,
+    LABEL_KEYS,
     PLACE_CATALOGUE,
     category_by_key,
+    label_pattern,
     max_radius_m,
     selectors_for,
 )
@@ -50,6 +54,10 @@ class Place:
     osm_id: int
     tags: dict[str, str]
     far_centre: bool = False
+    categories: tuple[str, ...] = ()
+    hints: tuple[str, ...] = ()
+    # Unjoined way fragments, including each multipolygon member's role.
+    paths: tuple[tuple[str, list[tuple[float, float]]], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,30 +184,99 @@ def build_overpass_query(
 ) -> str:
     """Every selector of every category around every anchor; the caller has already applied
     ``categories_within_radius``."""
-    lines = [f"[out:json][timeout:{timeout_seconds}];", "("]
-    for anchor in anchors:
-        # Always use decimal degrees, even close to the equator or prime meridian.
-        lat = format(Decimal(str(anchor.latitude)), "f")
-        lon = format(Decimal(str(anchor.longitude)), "f")
-        around = f"(around:{radius_m},{lat},{lon})"
-        for category in categories:
-            for selector in selectors_for(category_by_key(category)):
-                lines.append(f"  nwr{selector}{around};")
-    lines.append(");")
-    lines.append(f"out center {OUTPUT_LIMIT};")
+    lines = [f"[out:json][timeout:{timeout_seconds}];"]
+    circles = [
+        f"{Decimal(str(a.latitude)):f},{Decimal(str(a.longitude)):f}" for a in anchors
+    ]
+    # Query enclosing polygons as well as nearby boundaries. A point deep inside
+    # a large building need not have an edge within the requested radius.
+    for detailed in (True, False):
+        selectors = [
+            selector for key in categories if (key in HINT_RULES) == detailed
+            for selector in selectors_for(category_by_key(key))
+        ]
+        if not selectors:
+            continue
+        if detailed:
+            lines.append("(")
+            lines.extend(f"  is_in({coords});" for coords in circles)
+            lines.extend([")->.cover;", "(way.cover;rel(pivot.cover);)->.sites;"])
+        lines.append("(")
+        for selector in selectors:
+            if detailed:
+                lines.append(f"  nwr.sites{selector};")
+            for coords in circles:
+                lines.append(f"  nwr{selector}(around:{radius_m},{coords});")
+        # Never expand unbounded features (e.g. rivers) into their full geometry.
+        if detailed:
+            lines.extend([")->.business;", f".business out geom {OUTPUT_LIMIT};"])
+        else:
+            lines.append(");")
+            if any(k in HINT_RULES for k in categories):
+                lines.append("(._; - .business;);")
+            lines.append(f"out center {OUTPUT_LIMIT};")
     return "\n".join(lines)
 
 
-def classify_place(tags: dict[str, str], categories: Sequence[str]) -> str | None:
-    """First matching category in canonical catalogue order, restricted to the requested set."""
-    requested = set(categories)
+def place_matches(
+    tags: dict[str, str], categories: Sequence[str]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return all direct matches first, then separately identified indications."""
+    direct, hints = [], []
+
+    def matches(rules):
+        return any(token.strip().lower() in values for key, values in rules
+                   for token in tags.get(key, "").split(";"))
+
+    inactive = any(tags.get(k) == "yes" for k in ("disused", "abandoned", "demolished", "vacant"))
+    previous_use = any(k.startswith(("disused:", "abandoned:", "demolished:", "was:")) for k in tags)
+    unrelated = (
+        previous_use or tags.get("amenity") not in (None, "fuel") or tags.get("shop") in ("vacant", "no")
+        or any(k in tags for k in ("advertising", "man_made", "highway", "entrance", "public_transport"))
+    )
     for category in PLACE_CATALOGUE:
-        if category.key not in requested:
+        key = category.key
+        if key not in categories or (key in HINT_RULES and inactive):
             continue
-        for key, allowed in category.rules:
-            if tags.get(key) in allowed:
-                return category.key
-    return None
+        if matches(category.rules):
+            direct.append(key)
+        elif key in HINT_RULES and not unrelated:
+            if matches(HINT_RULES[key]) or any(
+                re.fullmatch(label_pattern(key), tags[k].strip(), re.I)
+                for k in LABEL_KEYS if k in tags
+            ):
+                hints.append(key)
+    return tuple(direct + hints), tuple(hints)
+
+
+def classify_place(tags: dict[str, str], categories: Sequence[str]) -> str | None:
+    return next(iter(place_matches(tags, categories)[0]), None)
+
+
+def _paths(element: dict) -> tuple[tuple[str, list[tuple[float, float]]], ...]:
+    """Drop invalid geometry as a unit. Never bridge missing nodes or fill a missing hole."""
+    parts = element.get("members", []) if element["type"] == "relation" else [element]
+    paths = []
+    if not isinstance(parts, list) or not all(isinstance(part, dict) for part in parts):
+        raise ValueError("invalid members")
+    if not any("geometry" in part for part in parts):
+        return ()
+    for part in parts:
+        if part.get("type") != "way" or part.get("role", "") not in ("", "outer", "inner"):
+            continue
+        points = []
+        for point in part.get("geometry", []):
+            lat, lon = point["lat"], point["lon"]
+            if (type(lat) not in (float, int) or type(lon) not in (float, int)
+                    or not (-90 <= lat <= 90 and -180 <= lon <= 180)):
+                raise ValueError("invalid geometry")
+            points.append((lat, lon))
+        if len(points) < 2:
+            if "geometry" in part or "members" in element:
+                raise ValueError("incomplete geometry")
+            continue
+        paths.append((part.get("role") or "outer", points))
+    return tuple(paths)
 
 
 def _is_far_from_every_anchor(
@@ -236,6 +313,14 @@ def parse_places(
     remark = document.get("remark")
     if not isinstance(remark, str) or not remark.strip():
         remark = None
+    return parse_elements(elements, categories, far_centre_context, remark)
+
+
+def parse_elements(
+    elements: Sequence[object], categories: Sequence[str],
+    far_centre_context: FarCentreContext | None = None, remark: str | None = None,
+) -> OverpassAnswer:
+    """Apply identical validation, classification and naming to OSM data from either source."""
     places: dict[str, list[Place]] = {}
     seen: set[tuple[str, int]] = set()
     malformed_count = 0
@@ -258,10 +343,23 @@ def parse_places(
             malformed_count += 1
             continue
         string_tags = {str(key): str(value) for key, value in tags.items()}
-        category = classify_place(string_tags, categories)
-        if category is None:
+        matched, hints = place_matches(string_tags, categories)
+        if not matched:
+            continue
+        category = matched[0]
+        try:
+            paths = _paths(element) if "geometry" in element or "members" in element else ()
+        except (KeyError, AttributeError, ValueError, TypeError):
+            malformed_count += 1
             continue
         position = element if "lat" in element else element.get("center")
+        if paths:
+            south, west, north, east = 90, 180, -90, -180
+            for _, line in paths:
+                for lat, lon in line:
+                    south, west = min(south, lat), min(west, lon)
+                    north, east = max(north, lat), max(east, lon)
+            position = {"lat": (south + north) / 2, "lon": (west + east) / 2}
         if not isinstance(position, dict) or "lat" not in position or "lon" not in position:
             malformed_count += 1
             continue
@@ -274,7 +372,9 @@ def parse_places(
                 raise ValueError("invalid coordinate")
             place = Place(
                 category=category,
-                name=string_tags.get("name"),
+                name=next((string_tags[k].strip() for k in LABEL_KEYS
+                           if string_tags.get(k, "").strip()), None),
+                paths=paths, categories=matched, hints=hints,
                 latitude=latitude,
                 longitude=longitude,
                 osm_type=kind,

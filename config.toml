@@ -36,6 +36,9 @@ local_tiles_path = "tiles"
 # Rendered as HTML by Leaflet (provider links allowed); only put text you trust here.
 local_tiles_attribution = ""
 local_tiles_max_zoom = 18
+# Optional regional .osm.pbf or .osm file, relative to the EXE or an absolute path.
+# Requires online.enabled = false and ogr2ogr (GDAL 3.7+) on PATH.
+local_places_path = ""
 
 [logging]
 # DEBUG, INFO, WARNING, ERROR or CRITICAL

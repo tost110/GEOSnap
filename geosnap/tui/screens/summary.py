@@ -200,6 +200,8 @@ def summary_sections(result: ProjectResult) -> list[SummarySection]:
     elif result.analysis is not None:
         analysis.extend(analysis_lines(result.analysis, ""))
     online = result.online
+    if online.local_osm:
+        analysis.append(f"Local OSM: {online.local_count} places from {online.local_osm}")
     if online.enabled:
         online_line = (
             f"Online: addresses {online.nominatim_addresses}/{online.nominatim_lookups}   "

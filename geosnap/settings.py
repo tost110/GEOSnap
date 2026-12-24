@@ -67,6 +67,7 @@ class MapSettings:
     local_tiles_path: str = "tiles"
     local_tiles_attribution: str = ""
     local_tiles_max_zoom: int = 18
+    local_places_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -386,6 +387,8 @@ def _validate(settings: Settings) -> None:
     )
 
     online = settings.online
+    _require(not (online.enabled and map_settings.local_places_path),
+             "Set online.enabled = false to use map.local_places_path offline")
     for endpoint_key, endpoint in (
         ("online.overpass_endpoint", online.overpass_endpoint),
         ("online.nominatim_endpoint", online.nominatim_endpoint),
