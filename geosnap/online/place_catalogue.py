@@ -202,7 +202,8 @@ PLACE_CATALOGUE: tuple[PlaceCategory, ...] = (
         TRANSPORT,
         "⛽",
         "medium",
-        (_rule("amenity", "fuel"), _rule("highway", "services", "rest_area")),
+        (_rule("amenity", "fuel"), _rule("highway", "services", "rest_area"),
+         _rule("shop", "fuel")),
     ),
     PlaceCategory(
         "parking",
@@ -235,7 +236,8 @@ PLACE_CATALOGUE: tuple[PlaceCategory, ...] = (
         RETAIL,
         "\U0001f6d2",
         "dense",
-        (_rule("shop", "supermarket", "convenience", "kiosk", "mall", "department_store"),),
+        (_rule("shop", "supermarket", "convenience", "kiosk", "mall", "department_store",
+               "grocery", "general", "food"),),
     ),
     PlaceCategory(
         "restaurant",
@@ -408,16 +410,39 @@ def validate_catalogue(catalogue: tuple[PlaceCategory, ...]) -> None:
                     raise ValueError(f"Catalogue entry {category.key}: invalid tag token '{token}'")
 
 
+LABEL_KEYS = ("name", "brand", "operator", "official_name", "name:de", "short_name")
+# These tags describe architecture or a possible business, not necessarily a current use.
+HINT_RULES = {
+    "supermarket": (_rule("building", "supermarket"), _rule("shop", "discount")),
+    "fuel_station": (_rule("building", "fuel", "fuel_station", "petrol_station"),),
+}
+# The same expressions are used by Overpass, Python and the offline HTML map.
+BRANDS = {
+    "supermarket": "aldi([ -]?(nord|s[üÜ]d|sued|south))?|lidl|rewe|edeka|penny|kaufland|netto([ -]marken-discount)?|norma",
+    "fuel_station": "aral|shell|esso|total(energies)?|jet|avia|agip|eni|star|westfalen|raiffeisen|hem|bft|q1|tamoil",
+}
+
+
+def label_pattern(key: str) -> str:
+    if key not in BRANDS:
+        return ""
+    suffix = "markt|market|supermarkt|discounter" if key == "supermarket" else "tankstelle|tankstation|autohof"
+    return f"^(({BRANDS[key]})([ -]({suffix}))?|({suffix})[ -]({BRANDS[key]}))$"
+
+
 def selectors_for(category: PlaceCategory) -> tuple[str, ...]:
-    """Overpass QL tag selectors derived from the rules: one value gives ``["k"="v"]``,
-    several give ``["k"~"^(a|b)$"]``. The tokens were validated at import."""
-    selectors: list[str] = []
-    for tag_key, values in category.rules:
-        sorted_values = sorted(values)
-        if len(sorted_values) == 1:
-            selectors.append(f'["{tag_key}"="{sorted_values[0]}"]')
-        else:
-            selectors.append(f'["{tag_key}"~"^({"|".join(sorted_values)})$"]')
+    """Include semicolon-separated values without matching arbitrary substrings."""
+    selectors = []
+    for key, values in category.rules + HINT_RULES.get(category.key, ()):
+        options = "|".join(sorted(values))
+        if len(values) == 1 and category.key not in HINT_RULES:
+            selectors.append(f'["{key}"="{options}"]')
+            continue
+        selectors.append(f'["{key}"~"(^|;)[ ]*({options})[ ]*(;|$)",i]')
+    pattern = label_pattern(category.key)
+    if pattern:
+        keys = "|".join(LABEL_KEYS)
+        selectors.append(f'[~"^({keys})$"~"{pattern}",i]')
     return tuple(selectors)
 
 
@@ -442,6 +467,10 @@ def catalogue_document() -> list[dict[str, object]]:
             "max_radius_m": max_radius_m(category),
             "selectors": list(selectors_for(category)),
             "rules": [[tag_key, sorted(values)] for tag_key, values in category.rules],
+            "hints": [[k, sorted(v)] for k, v in HINT_RULES.get(category.key, ())],
+            "label_pattern": label_pattern(category.key),
+            "label_keys": list(LABEL_KEYS),
+            "footprint": category.key in HINT_RULES,
             "default_on": category.key in DEFAULT_ON_KEYS,
         }
         for category in PLACE_CATALOGUE

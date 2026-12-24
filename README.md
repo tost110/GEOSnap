@@ -75,7 +75,9 @@ The real value usually lies between the files, not in one of them. GEOSnap puts 
 
 Open **View → Places**, choose a **Source** and **Radius**, then click **All shown points**. GEOSnap searches the places saved in the map around each displayed position, including records without timestamps. The list shows the closest record for each match. Switch sources to compare the same categories. **Clear** restores the full set of ticked places.
 
-The first search uses the project's categories unless you choose your own. **Partial coverage** means the saved data may miss places. **Check online** sends up to ten search circles to Overpass. **Check point** and **Along route** can contact Overpass immediately if the saved data cannot answer the check. See [Places nearby with Overpass](MANUAL.md#places-nearby-with-overpass) for filters, limits and exports.
+For shops and fuel stations, select **Places → Profile → Shops and fuel stations**. GEOSnap checks mapped business boundaries, including sites enclosing the point. **Inside area** means the coordinate lies in the mapped area. **Possible** flags indirect evidence. Regenerate existing HTML maps to use the new search. A regional [offline OSM extract](MANUAL.md#local-osm-extracts) is optional.
+
+The first search uses the project's categories unless you choose your own. **Partial coverage** means the saved data may miss places. **Check online** sends the indicated circles to Overpass in batches of up to ten. **Refresh online** explicitly checks an area again, including a saved empty result. **Check point** and **Along route** can contact Overpass immediately if the saved data cannot answer the check. See [Places nearby with Overpass](MANUAL.md#places-nearby-with-overpass) for filters, limits and exports.
 
 ### Timeline
 The timeline opens below the map and gives every source its own lane on one time axis. Stays are bars in the source colour, gaps are hatched, and encounters connect the lanes. Click anywhere to move the time cursor; the map then shows each source's position at that moment, and Play runs the whole thing like a film, at a speed you choose.
@@ -104,11 +106,11 @@ GEOSnap is developed and tested on Windows 11 and Linux. From source it should r
 
 1. Install Python 3.11 or newer from [python.org](https://www.python.org/downloads/) on Windows.
 2. Clone the repository or extract the entire ZIP.
-3. Double-click **[build_exe.bat](build_exe.bat)** in the project folder. Open the new version folder under `dist`, for example **`dist\GEOSnap_v0.15.2\`**. It contains `GEOSnap_v0.15.2.exe` and empty `input` and `output` folders.
+3. Double-click **[build_exe.bat](build_exe.bat)** in the project folder. Open the new version folder under `dist`, for example **`dist\GEOSnap_v0.16.0\`**. It contains `GEOSnap_v0.16.0.exe` and empty `input` and `output` folders.
 
 The batch file creates a private Python environment in `build\venv` and reuses it on later builds. The first build needs access to a Python package source. It installs missing dependencies, checks the configuration and builds a single console executable using `GEOSnap.spec`.
 
-**Automatic versioning.** Each changed project snapshot gets the next patch number on a successful Windows build. For example, `0.15.2` becomes `0.15.3`. Multiple edits before one build count once. The EXE, Windows file properties, reports and `--version` all use that number. The build checks the new EXE before publishing the folder. Earlier releases, including any older standalone EXEs, stay in place.
+**Automatic versioning.** Each changed project snapshot gets the next patch number on a successful Windows build. For example, `0.16.0` becomes `0.16.1`. Multiple edits before one build count once. The EXE, Windows file properties, reports and `--version` all use that number. The build checks the new EXE before publishing the folder. Earlier releases, including any older standalone EXEs, stay in place.
 
 The check compares file names and contents for the application, resources, build scripts, configuration, tests and documentation. Timestamps, Windows metadata such as `Thumbs.db` and `desktop.ini`, caches, case files and build outputs do not count as project edits. If the project and the last EXE are unchanged, the build reuses that EXE.
 

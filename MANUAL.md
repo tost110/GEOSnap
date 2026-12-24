@@ -42,7 +42,7 @@ This manual explains what GEOSnap does and how it does it: which files it reads,
 ## Getting started
 GEOSnap is a terminal application. You do not need to type commands: you move with the arrow keys, mark files with Space and confirm with Enter. Every screen lists its keys in the footer.
 
-Windows builds have a folder for each version, for example `dist\GEOSnap_v0.15.2\`. Run `GEOSnap_v0.15.2.exe` inside that folder and use its actual name in the examples. The next successful build with changed project files gets a new patch number and fresh `input` and `output` folders. Earlier versions keep their files and settings. See [Building](README.md#building) for details.
+Windows builds have a folder for each version, for example `dist\GEOSnap_v0.16.0\`. Run `GEOSnap_v0.16.0.exe` inside that folder and use its actual name in the examples. The next successful build with changed project files gets a new patch number and fresh `input` and `output` folders. Earlier versions keep their files and settings. See [Building](README.md#building) for details.
 
 GEOSnap uses these items next to the EXE and creates any missing ones on first start.
 
@@ -620,8 +620,8 @@ The places come from a catalogue of 31 categories in 10 groups, from health and 
 ### Checking the surroundings from the map
 
 1. Open **View → Places** and choose a visible **Source**. Set **Radius** between 50 and 20,000 m.
-2. Choose a **Profile** (*Hazards*, *Shelter and help*, *Onward travel* or *Recorded traces*) or tick individual **Categories**. If you leave the selection untouched, the first check uses the categories queried at generation, falling back to the configured categories and then to those with saved places. **None** keeps the selection empty until you choose categories again.
-3. Click **All shown points**. This searches the saved places locally. Each match must have its centre within the radius of at least one shown record of this source. **Nearest point** identifies the closest record, including its time when available. For example, a station halfway between two reports 2 km apart falls outside a 250 m search around those two points.
+2. Choose a **Profile** (*Shops and fuel stations*, *Hazards*, *Shelter and help*, *Onward travel* or *Recorded traces*) or tick individual **Categories**. If you leave the selection untouched, the first check uses the configured categories, falling back to the categories queried at generation and then to those with saved places. **None** keeps the selection empty until you choose categories again.
+3. Click **All shown points**. This searches the saved places locally. A shop or station can qualify by its footprint even when its centre lies outside every circle. **Nearest point** identifies the closest record, including its time when available. For example, a station halfway between two reports 2 km apart falls outside a 250 m search around those two points.
 4. Change **Source** to repeat the local check for another device. Adjusting the radius or categories also repeats this local check. **Clear** removes the check and restores all embedded places of the ticked categories.
 
 The count reflects the records available on the map after thinning and filtering. The time filter and cursor affect dated records. Undated records remain available if they pass the accuracy filter. When more than 100 points are checked, GEOSnap omits the circle outlines to keep the map readable. The search still uses all shown points. Hiding the checked source or filtering out a checked record clears stale results and exports.
@@ -639,17 +639,25 @@ For these checks, changing categories, radius or corridor width clears the previ
 
 A successful search that returned no places still provides coverage. For a full local answer, the saved search must cover the selected categories and each check circle. For a route, each segment and its corridor must fit within a saved circle. **Partial coverage** means some areas or categories may be missing, or the saved response was incomplete. If a live request fails or online services are off, the map still shows any matching saved places.
 
-**All shown points** only sends locations when you choose **Check online**. This option appears when the saved search is insufficient, live checks are available and the uncovered points fit into at most ten search circles. GEOSnap combines nearby circles for the request and filters the answer against the original points and radius. If more circles are needed, narrow the time range or check individual points. **Single-point and route checks can send a live request immediately** when the saved search is insufficient.
+**All shown points** starts locally. **Check online** requests uncovered circles. **Refresh online** checks an already covered area again, even if the earlier response was empty. When only part of a source is covered, **Refresh all online** also sends its covered circles. GEOSnap combines nearby circles for the request, then checks the results against the original records. The button shows the number of areas and, for larger searches, the number of requests. Up to 100 areas are sent sequentially in batches of ten. For larger sets, narrow the time range. **Single-point and route checks can send a live request immediately** when the saved search is insufficient.
 
-The category limits also apply to combined circles. For a route GEOSnap compares its length times the full corridor width with the area of a circle at the category limit. Check the status for skipped categories, malformed results and the 2,000-element Overpass limit. Reducing the radius, corridor width or number of categories can help.
+For wide live point searches the shop search reaches up to 2 km and fuel stations up to 5 km. The map flags these limits. Other categories beyond their density limits are skipped. For a route GEOSnap compares its length times the full corridor width with the area of a circle at the category limit. Check for skipped categories, malformed results, incomplete batches and the conservative warning at 2,000 elements. Narrow the radius or categories if needed.
 
 #### Reading and exporting results
 
 The map displays the matches for the current check. Click a row to centre the map or open **Nearest by category** for the nearest place and count in each category. Results start in distance order. The **Origin** column distinguishes saved and live hits. GEOSnap combines matches by OpenStreetMap object type and ID. A dashed badge indicates a live-only hit.
 
-Distances refer to the centre of a feature. For **Check point** and **All shown points**, only centres inside a record’s radius qualify. For a route or a map location without a selected record, a line or area may be listed with its centre outside the search area because its edge could be closer.
+For shops and fuel stations, GEOSnap asks for nearby objects and areas enclosing the search point. The map highlights returned footprints. **Inside area** means a coordinate is inside a mapped outer ring and outside inner holes. **Edge** gives the distance to the nearest boundary. **Point** is a mapped node. **Centre only** indicates a feature without available boundary data. **Within accuracy** means the nearest location is inside the record’s uncertainty radius. A mapped location or a route crossing does not establish a visit or prove that a business was open.
+
+The name falls back to brand, operator, official name and alternative labels. A building type or recognised business name alone is marked **Possible**. Matching categories are preserved together. An unambiguous point within its matching footprint can share one row with it. Both OSM identifiers are retained. The CSV lists the match method and the coordinates of the nearest edge where applicable. GeoJSON preserves the returned footprint.
 
 The table displays up to 200 rows. **CSV** and **GeoJSON** include all matches, the source and nearest record where applicable, search settings, origin and coverage notes. The GeoJSON for **All shown points** also contains the checked coordinates as a `MultiPoint`. Treat these downloads as sensitive. Save the `_derived` files outside the verified project folder. Import CSV columns as text.
+
+### Local OSM extracts
+
+To generate a map offline from a regional extract, install GDAL 3.7 or newer with its OSM driver and make `ogr2ogr` available on PATH. In `config.toml`, set `enabled = false` under `[online]` and `local_places_path = "region.osm.pbf"` under `[map]`. Place the file next to the executable or enter its full path. XML `.osm` extracts also work. Leave the path empty to turn off the import.
+
+The generator imports points and polygons for the configured categories inside the bounding box of the displayed records expanded by the project radius. Linear features are excluded. Use a regional file and select fewer categories if the area exceeds 20,000 matching objects or 500 MB per temporary layer. Inspect the summary for warnings. The extract name and count appear in the project metadata. The map works without GDAL after generation. Data may be incomplete at the extract boundary or beyond the imported area. No online fallback is used.
 
 ### Choosing the server
 Three settings in the `[online]` section decide where the requests go:

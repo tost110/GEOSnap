@@ -40,12 +40,20 @@
   G.PLACE_GROUPS = PLACE_GROUPS;
   G.placeLayers = {};
   G.placeCounts = {};
+  var multiCategory = [];
   G.setEmbeddedPlacesVisible = function (activeCategories) {
     Object.keys(G.placeLayers).forEach(function (category) {
       var layer = G.placeLayers[category];
       var wanted = activeCategories.indexOf(category) >= 0;
       if (wanted && !G.map.hasLayer(layer)) { layer.addTo(G.map); }
       if (!wanted && G.map.hasLayer(layer)) { G.map.removeLayer(layer); }
+    });
+    multiCategory.forEach(function (item) {
+      var key = item.place.categories.find(function (category) { return activeCategories.includes(category); });
+      if (item.key === key) { return; }
+      if (item.marker) { G.map.removeLayer(item.marker); }
+      item.key = key;
+      item.marker = key ? G.placeMarker(item.place, key, false).addTo(G.map) : null;
     });
   };
 
@@ -727,8 +735,10 @@
     var root = build(points.map(function (point, index) {
       return { point: point, index: index, xyz: vector(point.lat, point.lon) };
     }));
-    return function (lat, lon) {
+    return function (lat, lon, withinMetres, visitPoint) {
       var q = vector(lat, lon), best = null, chord = Infinity, angle = Infinity;
+      // Reuse the same spatial index to visit points near an entire footprint.
+      if (visitPoint) { chord = 2 * Math.sin(Math.min(Math.PI, withinMetres / 6371000) / 2); }
       var epsilon = 8 * Number.EPSILON; // allow for roundoff in the unit vectors
       function lowerBound(box) {
         var sum = 0;
@@ -745,6 +755,7 @@
             var x = row.xyz[0] - q[0], y = row.xyz[1] - q[1], z = row.xyz[2] - q[2];
             var d = Math.sqrt(x * x + y * y + z * z);
             if (d > chord + epsilon) { return; }
+            if (visitPoint) { visitPoint(row.point, row.index); return; }
             // The half-angle formula remains accurate even near antipodes.
             var u = row.xyz[0] + q[0], v = row.xyz[1] + q[1], w = row.xyz[2] + q[2];
             var arc = 2 * Math.atan2(d, Math.sqrt(u * u + v * v + w * w));
@@ -761,6 +772,7 @@
         else { visit(box.right, b); visit(box.left, a); }
       }
       visit(root, 0);
+      if (visitPoint) { return; }
       return { point: best.point, distance: 6371000 * angle };
     };
   };
@@ -779,7 +791,11 @@
       badge.textContent = style.emoji;
       element.appendChild(badge);
     });
-    var rows = [["Place", place.name || "(unnamed)"], ["Category", style.label + " (" + style.group + ")"], ["OSM", place.osm_type + " " + place.osm_id], ["Source", live ? "live check, not recorded" : "embedded at generation"]];
+    var possible = (place.hints || []).includes(category);
+    var rows = [["Place", place.name || "(unnamed)"], ["Category", place.label || (possible ? "Possible " : "") + style.label],
+      ["OSM", place.osm_type + " " + place.osm_id], ["Source", place.origin || (live ? "live check, not recorded" : "embedded at generation")]];
+    if (place.matchText) { rows.push(["Distance", G.formatDistance(place.distance) + " · " + place.matchText]); }
+    if (place.linked) { rows.push(["Linked OSM point", place.linked]); }
     if (place.far_centre) { rows.push(["Note", "large feature, its centre lies outside the search radius"]); }
     Object.keys(place.tags || {}).slice(0, 8).forEach(function (key) { rows.push([key, place.tags[key]]); });
     marker.bindRowsTooltip(function () { return textTooltip(rows); });
@@ -791,9 +807,13 @@
     .concat(Object.keys(places).filter(function (category) { return !PLACE_STYLES[category]; }).sort());
   embeddedCategories.forEach(function (category) {
     var layer = L.layerGroup();
-    places[category].forEach(function (place) { G.placeMarker(place, category, false).addTo(layer); });
+    places[category].forEach(function (place) {
+      var keys = place.categories || [category];
+      keys.forEach(function (key) { G.placeCounts[key] = (G.placeCounts[key] || 0) + 1; });
+      if (keys.length > 1) { multiCategory.push({ place: place }); }
+      else { G.placeMarker(place, category, false).addTo(layer); }
+    });
     G.placeLayers[category] = layer;
-    G.placeCounts[category] = places[category].length;
   });
   // Legend: only groups that actually have embedded places; otherwise one line when live checks exist.
   var embeddedGroups = PLACE_GROUPS.filter(function (group) {

@@ -15,7 +15,7 @@
   var hiddenHint = document.getElementById("places-hidden-hint");
   var groupsContainer = document.getElementById("places-groups");
   var viewBox = document.getElementById("view-places");
-  var embeddedTotal = order.reduce(function (sum, category) { return sum + (G.placeCounts[category] || 0); }, 0);
+  var embeddedTotal = G.embeddedPlaceTotal;
 
   var element = G.element;
 
@@ -33,6 +33,7 @@
   // Profiles for "Check surroundings": they preselect categories, the ticks stay
   // freely changeable; a selection matching no profile reads "Custom".
   var PROFILES = [
+    { key: "shops_fuel", label: "Shops and fuel stations", categories: ["supermarket", "fuel_station"] },
     { key: "hazards", label: "Hazards", categories: ["water", "railway_line", "bridge", "hazard_site", "forest", "park"] },
     { key: "shelter", label: "Shelter and help", categories: ["police", "hospital", "social_facility", "camp_shelter", "lodging", "place_of_worship"] },
     { key: "travel", label: "Onward travel", categories: ["railway_station", "transport_stop", "fuel_station", "airport_harbour", "parking"] },
@@ -73,8 +74,8 @@
   G.preparePlaceCategories = function () {
     if (selectionMade) { return; }
     var online = G.payload.online || {};
-    var defaults = online.overpass_categories || [];
-    if (!defaults.length) { defaults = online.overpass_configured_categories || []; }
+    var defaults = online.overpass_configured_categories || [];
+    if (!defaults.length) { defaults = online.overpass_categories || []; }
     if (!defaults.length) { defaults = present; }
     order.forEach(function (category) { boxes[category].checked = defaults.indexOf(category) >= 0; });
     selectionMade = true;
@@ -139,7 +140,7 @@
   var embedded = document.getElementById("places-embedded");
   var present = order.filter(function (category) { return (G.placeCounts[category] || 0) > 0; });
   embedded.textContent = present.length
-    ? "Embedded places (see overpass_<stamp>.json): " + present.map(function (category) {
+    ? "Embedded places (" + (G.payload.online.local_osm || "see overpass_<stamp>.json") + "): " + present.map(function (category) {
         return (G.PLACE_STYLES[category] ? G.PLACE_STYLES[category].label : category) + " " + G.placeCounts[category];
       }).join(", ")
     : "No embedded places in this project.";

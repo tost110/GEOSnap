@@ -156,6 +156,8 @@
     var placesIntro = "Open View → Places. Choose a visible source, set Radius (50–20,000 m) and click All shown points.";
     if (!G.surroundingsAvailable) {
       placesIntro = "This map has no saved search coverage or live service. No places can be checked.";
+    } else if (online.local_osm) {
+      placesIntro += " Local points and polygons from " + online.local_osm + ". Results depend on the imported area.";
     } else if (online.overpass_succeeded) {
       placesIntro += " At generation, GEOSnap searched up to ten areas around last known positions and stays, with a radius of " +
         online.overpass_radius_m + " m. The original response is in overpass_<stamp>.json.";
@@ -164,17 +166,17 @@
     }
     container.appendChild(element("p", placesIntro));
     container.appendChild(definitionList([
-      ["All shown points", "Searches saved places locally around the filtered points of this source, including undated records. Each place centre must be within the radius of a real point. Nearest point identifies that record. Above 100 points the circles are hidden. Changing source, radius or categories repeats the local search."],
-      ["Categories", "The first check uses the categories queried at generation or the project defaults unless you choose your own. Choose Hazards, Shelter and help, Onward travel or Recorded traces under Profile, then adjust the ticks. None keeps the selection empty."],
+      ["All shown points", "Searches saved places locally around the filtered points of this source, including undated records. A shop or fuel station qualifies by its footprint when available. Nearest point identifies that record. Above 100 points the circles are hidden. Changing source, radius or categories repeats the local search."],
+      ["Categories", "The first check uses the project defaults or the categories queried at generation unless you choose your own. Choose Shops and fuel stations or another profile, then adjust the ticks. None keeps the selection empty."],
       ["Check point", "If markers overlap, enter a Point number. Dated records come first in time order, followed by undated records. Confirm the record and coordinates below the field. Pick on map… takes the next point or map click. Esc cancels the pick. Close Speed before picking."],
       ["Check surroundings in a popup", "Click a point, stay, last known position, encounter, case place or crystal ball location. The proposed radius takes account of the target’s extent, starting at " + (online.overpass_radius_m || 250) + " m. After editing a single check or route, press Check again."],
       ["Along route", "Turn on the Route layer. This checks the space between at least two shown dated records, extending 10–500 m on each side. The live request uses at most 100 vertices and can miss bends. Distances use the displayed route. Sort by time passed uses the nearest report’s time."],
       ["Partial coverage", "Some areas or categories may be missing, or the response was incomplete. A successful empty search still covers its area. If the service fails, matching saved places remain available. A missing match proves nothing about whether a place exists or a visit occurred."],
-      ["Results", "Click a row to centre the map. Nearest by category gives counts and the closest hit. Matches are merged by OSM type and ID. Dashed badges mark live-only places. Checks around records use the place centre. For a route or a location without a selected record, a line or area may be listed if its edge could be closer. Clear restores all ticked embedded places."],
+      ["Results", "Click a row to centre the map. Nearest by category gives counts and the closest hit. Matches are merged by OSM type and ID. Dashed badges mark live-only places. Inside area means the point lies in the mapped footprint. Edge measures the nearest boundary. Within accuracy refers to the uncertainty radius. Possible flags indirect matches such as a name or building alone. Proximity does not prove a visit. Clear restores all ticked embedded places."],
       ["CSV and GeoJSON", "The table shows up to 200 rows. Exports include all matches, source and nearest record where applicable, and coverage notes. The GeoJSON for All shown points includes every checked position. Store these sensitive downloads outside the verified project. Import CSV as text."]
     ]));
     if (online.enabled && online.overpass_endpoint) {
-      container.appendChild(element("p", "Single points and routes can contact Overpass immediately if saved data cannot answer the check. All shown points sends locations only on Check online. Covered points are omitted, and nearby circles may be combined. If more than ten areas are needed, narrow the time filter or check individual points."));
+      container.appendChild(element("p", "Single points and routes can contact Overpass immediately if saved data cannot answer the check. All shown points starts locally. Check online sends missing areas only. Refresh online repeats a covered check. Refresh all online includes covered areas. Up to 100 circles are sent in batches of ten. For more areas, narrow the time filter."));
       container.appendChild(element("p", "The operator receives the categories and search circles or the simplified route and corridor width. Browser checks are not recorded in the project. " + fallbackSentence +
         " Open the map with O in GEOSnap to use the local server. A busy service (HTTP 429 or 504) is retried once after 8 s. The response limit is " + (online.overpass_output_limit || 2000) + " elements."));
     } else {

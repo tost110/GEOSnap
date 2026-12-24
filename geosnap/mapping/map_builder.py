@@ -169,6 +169,7 @@ class MapRenderContext:
     overpass_configured_categories: tuple[str, ...] = ()
     overpass_succeeded: bool | None = None
     overpass_malformed: int = 0
+    local_osm: str = ""
 
 
 def resolve_tile_layer(
@@ -499,6 +500,9 @@ def build_places_payload(
                 "osm_id": place.osm_id,
                 "tags": dict(place.tags),
                 "far_centre": place.far_centre,
+                "categories": place.categories or (category,),
+                "hints": place.hints,
+                "paths": place.paths,
             }
             for place in entries
         ]
@@ -573,6 +577,7 @@ def iter_map_html(
         },
         "online": {
             "enabled": context.online_enabled,
+            "local_osm": context.local_osm,
             "overpass_endpoint": overpass_for_browser,
             "overpass_radius_m": context.overpass_radius_m,
             "overpass_configured_categories": list(context.overpass_configured_categories),
@@ -610,6 +615,7 @@ def iter_map_html(
         "__MAP_FORECAST_MODEL_JS__": _read_template("map_forecast_model.js"),
         "__MAP_CRYSTAL_BALL_JS__": _read_template("map_crystal_ball.js"),
         "__MAP_ONLINE_JS__": _read_template("map_online.js"),
+        "__MAP_PLACE_GEOMETRY_JS__": _read_template("map_place_geometry.js"),
         "__MAP_MATRIX_JS__": _read_template("map_matrix.js"),
         "__MAP_HELP_JS__": _read_template("map_help.js"),
         "__MAP_TIMELINE_JS__": _read_template("map_timeline.js"),

@@ -38,6 +38,7 @@
   var singleButton = byId("surroundings-single");
   var pointIndex = byId("surroundings-index");
   var onlineButton = byId("surroundings-live");
+  var refreshButton = byId("surroundings-refresh");
   var placesWindow = byId("places-window");
   var nearestBox = byId("surroundings-nearest");
   var resultsBox = byId("surroundings-results");
@@ -54,8 +55,12 @@
   var embeddedEntries = [];
   Object.keys(payload.places || {}).forEach(function (category) {
     payload.places[category].forEach(function (place) {
-      embeddedEntries.push({ category: category, name: place.name || null, lat: Number(place.lat), lon: Number(place.lon),
-        osm_type: place.osm_type, osm_id: place.osm_id, tags: place.tags || {} });
+      var entry = Object.assign({}, place, {
+        category: category, categories: place.categories || [category], tags: place.tags || {},
+        hints: place.hints || [], lat: Number(place.lat), lon: Number(place.lon)
+      });
+      G.placeGeometry.prepare(entry);
+      embeddedEntries.push(entry);
     });
   });
 
@@ -132,12 +137,12 @@
   }
   // Combine nearby circles only for the optional online request. Use the
   // original points and radius for all matches. Never silently drop a group.
-  function pointAreas(points, radius, categories) {
-    var areas = [], needAll = !!generationGap(categories);
+  function pointAreas(points, radius, categories, force) {
+    var areas = [], needAll = force || !!generationGap(categories);
     // Merging two areas must never make an otherwise allowed category too dense.
     var limit = categories.reduce(function (current, key) {
       var maximum = catalogue[key].max_radius_m;
-      return maximum >= radius ? Math.min(current, maximum) : current;
+      return maximum >= radius || catalogue[key].footprint ? Math.min(current, maximum) : current;
     }, MAX_RADIUS_M);
     for (var i = 0; i < points.length; i++) {
       var p = points[i], joined = false;
@@ -145,14 +150,14 @@
       for (var j = 0; j < areas.length; j++) {
         var area = areas[j];
         var distance = G.haversineMetres(area.lat, area.lon, p.lat, p.lon);
-        if (distance <= radius && distance + radius <= limit) {
+        if (distance === 0 || (distance <= radius && distance + radius <= limit)) {
           area.radius = Math.max(area.radius, Math.ceil(distance + radius));
           joined = true;
           break;
         }
       }
       if (!joined) {
-        if (areas.length >= 10) { return null; }
+        if (areas.length >= 100) { return null; }
         areas.push({ kind: "circle", lat: p.lat, lon: p.lon, radius: radius });
       }
     }
@@ -160,6 +165,8 @@
   }
 
   function measure(check, entry) {
+    if (entry.shape) { return G.placeGeometry.measure(check, entry); }
+    entry.match = entry.osm_type === "node" ? "point" : "centre only";
     if (check.kind === "circle") {
       entry.distance = G.haversineMetres(check.lat, check.lon, entry.lat, entry.lon);
       entry.bearing = G.bearingDegrees(check.lat, check.lon, entry.lat, entry.lon);
@@ -192,25 +199,69 @@
     return "(around:" + radius + "," + check.vertices.map(function (vertex) { return vertex[0].toFixed(6) + "," + vertex[1].toFixed(6); }).join(",") + ")";
   }
   function buildQuery(categories, check) {
-    var filters = (check.areas || [check]).map(aroundFilter);
-    var lines = ["[out:json][timeout:" + timeoutSeconds + "];", "("];
-    categories.forEach(function (category) {
-      catalogue[category].selectors.forEach(function (selector) {
-        filters.forEach(function (filter) { lines.push("  nwr" + selector + filter + ";"); });
+    var areas = check.areas || [check];
+    var lines = ["[out:json][timeout:" + timeoutSeconds + "];"];
+    var withBusiness = false;
+    [true, false].forEach(function (detailed) {
+      var keys = categories.filter(function (key) { return !!catalogue[key].footprint === detailed; });
+      if (!keys.length) { return; }
+      // An enclosing polygon may have no edge in the search circle.
+      var enclosing = detailed && check.kind !== "route";
+      if (enclosing) {
+        lines.push("(");
+        areas.forEach(function (area) {
+          lines.push("  is_in(" + area.lat.toFixed(7) + "," + area.lon.toFixed(7) + ");");
+        });
+        lines.push(")->.cover;", "(way.cover;rel(pivot.cover);)->.sites;");
+      }
+      lines.push("(");
+      keys.forEach(function (key) {
+        var filters = areas.map(function (area) {
+          if (!detailed || area.kind !== "circle") { return aroundFilter(area); }
+          return aroundFilter(Object.assign({}, area, { radius: Math.min(area.radius, catalogue[key].max_radius_m) }));
+        });
+        catalogue[key].selectors.forEach(function (selector) {
+          if (enclosing) { lines.push("  nwr.sites" + selector + ";"); }
+          filters.forEach(function (filter) { lines.push("  nwr" + selector + filter + ";"); });
+        });
       });
+      if (detailed) {
+        withBusiness = true;
+        lines.push(")->.business;", ".business out geom " + outputLimit + ";");
+      } else {
+        lines.push(");");
+        if (withBusiness) { lines.push("(._; - .business;);"); }
+        lines.push("out center " + outputLimit + ";");
+      }
     });
-    lines.push(");", "out center " + outputLimit + ";");
     return lines.join("\n");
   }
-  // Canonical catalogue order restricted to the requested categories: the first matching rule wins.
+
   function classify(tags, categories) {
-    for (var i = 0; i < categories.length; i++) {
-      var rules = catalogue[categories[i]].rules;
-      for (var j = 0; j < rules.length; j++) {
-        if (rules[j][1].indexOf(tags[rules[j][0]]) >= 0) { return categories[i]; }
-      }
+    function matches(rules) {
+      return rules.some(function (rule) {
+        return typeof tags[rule[0]] === "string" && tags[rule[0]].split(";").some(function (value) {
+          return rule[1].includes(value.trim().toLowerCase());
+        });
+      });
     }
-    return null;
+    var inactive = ["disused", "abandoned", "demolished", "vacant"].some(function (k) { return tags[k] === "yes"; });
+    var unrelated = Object.keys(tags).some(function (key) { return /^(disused|abandoned|demolished|was):/.test(key); }) ||
+      (tags.amenity && tags.amenity !== "fuel") || ["vacant", "no"].includes(tags.shop) ||
+      ["advertising", "man_made", "highway", "entrance", "public_transport"].some(function (k) { return k in tags; });
+    var direct = [], hints = [];
+    var labels = (catalogue[categories[0]].label_keys || ["name", "brand", "operator", "official_name"])
+      .map(function (k) { return typeof tags[k] === "string" ? tags[k].trim() : ""; }).filter(Boolean);
+    categories.forEach(function (key) {
+      var spec = catalogue[key];
+      if (spec.footprint && inactive) { return; }
+      if (matches(spec.rules)) { direct.push(key); }
+      else if (spec.label_pattern && !unrelated) {
+        var pattern = new RegExp(spec.label_pattern, "i");
+        if (matches(spec.hints) || labels.some(function (label) { return pattern.test(label); })) { hints.push(key); }
+      }
+    });
+    return { categories: direct.concat(hints), hints: hints, name: labels[0] || null };
   }
   function labelsOf(categories) {
     return categories.map(function (category) { return catalogue[category].label; }).join(", ");
@@ -301,23 +352,21 @@
     }).then(function (result) {
       if (!result || !Array.isArray(result.elements)) { throw new Error("unexpected response shape"); }
       var entries = [], malformed = 0;
-      result.elements.slice(0, outputLimit).forEach(function (item) {
+      result.elements.slice(0, 2 * outputLimit).forEach(function (item) {
         if (!item || !["node", "way", "relation"].includes(item.type) || !Number.isSafeInteger(item.id) || item.id < 1) {
           malformed += 1;
           return;
         }
         var tags = item.tags;
         if (!tags || typeof tags !== "object" || Array.isArray(tags)) { malformed += 1; return; }
-        var category = classify(tags, categories);
-        if (!category) { return; }
-        var position = item.lat !== undefined ? item : item.center;
-        if (!position || !Number.isFinite(position.lat) || Math.abs(position.lat) > 90 ||
-            !Number.isFinite(position.lon) || Math.abs(position.lon) > 180) {
-          malformed += 1;
-          return;
-        }
-        entries.push({ category: category, name: typeof tags.name === "string" ? tags.name : null, lat: position.lat, lon: position.lon,
+        var match = classify(tags, categories);
+        if (!match.categories.length) { return; }
+        var position = G.placeGeometry.read(item);
+        if (!position) { malformed += 1; return; }
+        var entry = Object.assign(position, match, { category: match.categories[0],
           osm_type: item.type, osm_id: item.id, tags: tags });
+        G.placeGeometry.prepare(entry);
+        entries.push(entry);
       });
       return { entries: entries, malformed: malformed, truncated: result.elements.length >= outputLimit,
         remark: typeof result.remark === "string" && result.remark ? result.remark : null,
@@ -331,50 +380,90 @@
 
   // ---- answering ------------------------------------------------------------------------
   function osmKey(entry) { return entry.osm_type + "/" + entry.osm_id; }
-  // Embedded places of the categories whose centre lies within the checked area; areas and
-  // lines (ways/relations) whose centre lies up to the generation radius outside are kept and
-  // marked, because their edge may reach inside (only a live answer tests the geometry).
+  function select(entry, categories) {
+    var active = entry.categories.filter(function (key) { return categories.includes(key); });
+    return active.length ? Object.assign({}, entry, { category: active[0], categories: active }) : null;
+  }
+
   function embeddedWithin(check, categories) {
     var found = [], seen = new Set();
-    embeddedEntries.forEach(function (entry) {
-      if (categories.indexOf(entry.category) < 0) { return; }
-      var measured = measure(check, { category: entry.category, name: entry.name, lat: entry.lat, lon: entry.lon, osm_type: entry.osm_type, osm_id: entry.osm_id, tags: entry.tags, origin: "embedded" });
-      var extended = !check.record && check.kind !== "points" && measured.osm_type !== "node" && measured.distance <= check.radius + embeddedRadius;
-      var key = osmKey(entry);
-      if ((measured.distance <= check.radius || extended) && !seen.has(key)) {
-        seen.add(key);
-        found.push(measured);
-      }
+    embeddedEntries.forEach(function (stored) {
+      var entry = select(stored, categories);
+      if (!entry || seen.has(osmKey(entry))) { return; }
+      measure(check, entry);
+      var centreOnly = !entry.shape && entry.osm_type !== "node" && !catalogue[entry.category].footprint;
+      var extended = centreOnly && !check.record && check.kind !== "points" && entry.distance <= check.radius + embeddedRadius;
+      if (entry.distance > check.radius && !extended) { return; }
+      entry.origin = online.local_osm ? "local OSM" : "embedded";
+      seen.add(osmKey(entry));
+      found.push(entry);
     });
     return found;
   }
+
   function markCentreOutside(check, entries) {
-    entries.forEach(function (entry) { entry.centreOutside = entry.distance > check.radius; });
+    entries.forEach(function (entry) {
+      var p = entry.passed || check.record;
+      var accuracy = p && p.acc_known !== false && (p.local ? p.radius * (p.asc || 1) : p.acc);
+      entry.accuracy = Number.isFinite(accuracy) && accuracy > 0 ? accuracy : null;
+      entry.withinAccuracy = !!entry.accuracy && check.kind !== "route" && entry.distance <= entry.accuracy;
+      entry.centreOutside = entry.shape ? measure(check, { lat: entry.lat, lon: entry.lon }).distance > check.radius :
+        entry.distance > check.radius;
+    });
     return entries;
   }
-  // Live hits merged with the embedded places over OSM type/id; an embedded place keeps its
-  // documented origin. The live answer tested the geometry, so an embedded area or line with its
-  // centre outside stays only when Overpass returned it too.
   function mergedEntries(check, categories, liveEntries) {
-    var byKey = {};
-    var embedded = embeddedWithin(check, categories);
-    embedded.forEach(function (entry) { byKey[osmKey(entry)] = entry; });
-    var liveOnly = [];
+    var byKey = new Map();
+    embeddedWithin(check, categories).forEach(function (entry) {
+      if (entry.distance <= check.radius) { byKey.set(osmKey(entry), entry); }
+    });
     liveEntries.forEach(function (entry) {
       measure(check, entry);
-      if ((check.record || check.kind === "points" || entry.osm_type === "node") && entry.distance > check.radius) { return; }
-      var key = osmKey(entry);
-      var known = byKey[key];
-      if (known && known.origin === "live") { return; }
-      if (known) {
-        known.origin = "embedded + live";
-        return;
-      }
-      entry.origin = "live";
-      byKey[key] = entry;
-      liveOnly.push(entry);
+      if (entry.distance > check.radius && (entry.shape || check.record || check.kind === "points" ||
+          entry.osm_type === "node" || catalogue[entry.category].footprint)) { return; }
+      var key = osmKey(entry), known = byKey.get(key);
+      if (known && known.origin !== "embedded" && known.origin !== "local OSM") { return; }
+      entry.origin = known ? "embedded + live" : "live";
+      byKey.set(key, entry);
     });
-    return embedded.filter(function (entry) { return entry.origin === "embedded + live" || entry.distance <= check.radius; }).concat(liveOnly);
+    return Array.from(byKey.values());
+  }
+
+  // Keep the original records intact. Only link one unambiguous point to a
+  // same-category footprint containing it. Never merge by proximity alone.
+  function linkBusinesses(entries) {
+    var candidates = entries.filter(function (e) { return e.categories.some(function (k) { return catalogue[k].footprint; }); });
+    var nodes = candidates.filter(function (e) { return e.osm_type === "node"; });
+    var links = new Map(), remove = new Set();
+    function identities(entry) {
+      return [entry.name, entry.tags.brand, entry.tags.operator].filter(function (value) {
+        return typeof value === "string" && value.trim();
+      }).map(function (value) { return value.trim().toLowerCase(); });
+    }
+    candidates.forEach(function (area) {
+      if (!area.shape || !area.shape.polygons.length) { return; }
+      var names = identities(area);
+      var matches = nodes.filter(function (node) {
+        if (!node.categories.some(function (k) { return catalogue[k].footprint && area.categories.includes(k); })) { return false; }
+        var other = identities(node);
+        return (!names.length || !other.length || other.some(function (name) { return names.includes(name); })) &&
+          G.placeGeometry.contains(area.shape, [node.lat, node.lon]);
+      });
+      if (matches.length === 1) {
+        var node = matches[0];
+        links.set(node, links.has(node) ? null : area);
+      }
+    });
+    links.forEach(function (area, node) {
+      if (!area) { return; }
+      area.name = area.name || node.name;
+      area.linked = osmKey(node);
+      area.categories = Array.from(new Set(area.categories.concat(node.categories)));
+      area.hints = area.hints.filter(function (key) { return !node.categories.includes(key) || node.hints.includes(key); });
+      if (area.origin !== node.origin) { area.origin += " + " + node.origin; }
+      remove.add(node);
+    });
+    return entries.filter(function (entry) { return !remove.has(entry); });
   }
 
   var currentCheck = null;
@@ -402,6 +491,35 @@
       : check.label + " · corridor ± " + G.formatDistance(check.radius) + " along " + check.points.length + " shown reports (" + check.vertices.length + " vertices)";
   }
 
+  // Keep the ten-circle limit per request. Source batches start only after
+  // a click showing the number of areas, and never run in parallel.
+  async function fetchBatches(check, categories, operation, notify) {
+    var areas = check.areas || [], count = Math.max(1, Math.ceil(areas.length / 10));
+    var total = { entries: [], malformed: 0, truncated: false, remark: "", usedFallback: false };
+    for (var i = 0; i < count; i++) {
+      if (operation.cancelled) { throw new Error("cancelled"); }
+      if (count > 1) { status.textContent = "Querying Overpass " + (i + 1) + " / " + count + "…"; }
+      var batch = count === 1 ? check : Object.assign({}, check, { areas: areas.slice(i * 10, i * 10 + 10) });
+      try {
+        var live = await fetchLive(batch, categories, operation, notify);
+        total.entries = total.entries.concat(live.entries);
+        total.malformed += live.malformed;
+        total.truncated = total.truncated || live.truncated;
+        if (live.remark) { total.remark = live.remark; }
+        total.usedFallback = total.usedFallback || live.usedFallback;
+        total.endpoint = total.usedFallback ? fallbackEndpoint : live.endpoint;
+      } catch (error) {
+        if (!i || operation.cancelled) { throw error; }
+        total.remark = "Only " + i + " of " + count + " requests succeeded. " + refusalHint(error);
+        break;
+      }
+    }
+    return total;
+  }
+
+  function areaCount(n) {
+    return " (" + n + (n === 1 ? " area" : " areas") + (n > 10 ? ", " + Math.ceil(n / 10) + " requests" : "") + ")";
+  }
   function run(check, requestAreas) {
     cancelRequest();
     stopPicking();
@@ -412,6 +530,7 @@
     targetLine.textContent = describeCheck(check);
     byId("surroundings-controls").hidden = false;
     onlineButton.hidden = true;
+    refreshButton.hidden = true;
     drawOutline(check);
     if (!requestAreas) { focusCheck(check); }
     var categories = checkedCategories();
@@ -425,41 +544,60 @@
       finish(L.extend({}, base, { from: "embedded", failed: !!failed, skipped: [], notes: note ? [note] : [],
         entries: markCentreOutside(check, embeddedWithin(check, categories)) }));
     }
-    if (!reason) { local(""); return; }
-    var partial = "Partial coverage (" + reason + ").";
-    if (!liveAvailable) { local(partial + " Online checks are off."); return; }
-
-    // Only an explicit second click may send a set of source locations.
+    if (online.local_osm) {
+      local("Regional extract, points and polygons only. Coverage depends on the file and import area.");
+      return;
+    }
+    var partial = reason ? "Partial coverage (" + reason + ")." : "";
+    if (!liveAvailable) { local(partial ? partial + " Online checks are off." : ""); return; }
+    onlineButton.textContent = "Refresh online";
     if (check.kind === "points") {
-      check.areas = pointAreas(check.points, check.radius, categories);
+      var refreshAll = !reason || requestAreas === "all";
+      check.areas = pointAreas(check.points, check.radius, categories, refreshAll);
       if (!check.areas) {
-        local(partial + " More than 10 search areas. Narrow the time filter or check an individual point online.");
+        local((partial || "") + " More than 100 search areas. Narrow the time filter or check individual points.");
         return;
       }
-      onlineButton.textContent = "Check online (" + check.areas.length + (check.areas.length === 1 ? " area)" : " areas)");
+      onlineButton.textContent = (refreshAll ? "Refresh online" : "Check online") + areaCount(check.areas.length);
+      if (!refreshAll && !generationGap(categories) && check.points.some(function (p) { return covered(check.radius, p); })) {
+        var all = pointAreas(check.points, check.radius, categories, true);
+        if (all) {
+          refreshButton.textContent = "Refresh all online" + areaCount(all.length);
+          refreshButton.hidden = false;
+        }
+      }
       onlineButton.hidden = !!requestAreas;
       if (!requestAreas) { local(partial); return; }
+    } else if (!reason && !requestAreas) {
+      onlineButton.hidden = false;
+      local("");
+      return;
     }
+    var capped = [];
     var skipped = categories.filter(function (category) {
       var limit = catalogue[category].max_radius_m;
+      if (check.kind !== "route" && catalogue[category].footprint && check.radius > limit) {
+        capped.push(catalogue[category].label + " limited to " + limit + " m");
+        return false;
+      }
       if (check.kind === "points") { return check.areas.some(function (area) { return area.radius > limit; }); }
       return check.kind === "circle" ? limit < check.radius : check.length * 2 * check.radius > Math.PI * limit * limit;
     });
     var liveCategories = categories.filter(function (category) { return skipped.indexOf(category) < 0; });
     if (!liveCategories.length) {
-      local(partial + " Area too large for these categories. Reduce the radius or corridor.");
+      local(partial + " Area too large for " + labelsOf(skipped) + ". Reduce the radius or corridor.");
       return;
     }
     var operation = pending = { cancelled: false };
     runButton.disabled = true;
-    status.textContent = "Querying Overpass (" + reason + ")…";
-    fetchLive(check, liveCategories, operation, function (kind) {
+    status.textContent = "Querying Overpass (" + (reason || "manual refresh") + ")…";
+    fetchBatches(check, liveCategories, operation, function (kind) {
       status.textContent = kind === "fallback"
         ? "Asking fallback " + hostOf(fallbackEndpoint) + " once…"
         : "Overpass busy, retrying once in " + RETRY_DELAY_SECONDS + " s…";
     }).then(function (live) {
       if (pending !== operation) { return; }
-      var notes = [];
+      var notes = capped.slice();
       if (live.malformed) { notes.push(live.malformed + " malformed records skipped"); }
       if (live.truncated) { notes.push("output limit reached. Reduce the radius or categories"); }
       if (live.remark) { notes.push("Overpass remark: " + live.remark); }
@@ -468,7 +606,10 @@
       }
       var embeddedOnly = embeddedWithin(check, skipped);
       embeddedOnly.forEach(function (entry) { entry.origin = "embedded only (skipped live at this radius)"; });
-      var merged = mergedEntries(check, liveCategories, live.entries).concat(embeddedOnly);
+      var merged = mergedEntries(check, liveCategories, live.entries);
+      var unique = new Map(merged.map(function (entry) { return [osmKey(entry), entry]; }));
+      embeddedOnly.forEach(function (e) { if (!unique.has(osmKey(e))) { unique.set(osmKey(e), e); } });
+      merged = Array.from(unique.values());
       finish(L.extend({}, base, { from: "live", skipped: skipped, notes: notes,
         endpoint: live.endpoint, usedFallback: live.usedFallback, entries: markCentreOutside(check, merged) }));
     }, function (error) {
@@ -478,14 +619,19 @@
       if (pending !== operation) { return; }
       pending = null;
       runButton.disabled = false;
-      if (check.kind === "points") { onlineButton.hidden = false; }
+      onlineButton.hidden = requestAreas === "all";
+      if (requestAreas === "all") {
+        refreshButton.hidden = false;
+        refreshButton.textContent = "Refresh all online" + areaCount(check.areas.length);
+      }
     });
   }
 
   function finish(result) {
+    result.entries = linkBusinesses(result.entries);
     answer = result;
     result.entries.sort(function (a, b) { return a.distance - b.distance; });
-    var origin = result.from === "embedded" ? "embedded data" : answeredByText(result.endpoint, result.usedFallback);
+    var origin = online.local_osm || (result.from === "embedded" ? "embedded data" : answeredByText(result.endpoint, result.usedFallback));
     result.partial = result.skipped.length > 0 || result.notes.length > 0;
     var count = !result.entries.length && result.partial ? "No confirmed matches"
       : result.entries.length + (result.entries.length === 1 ? " place" : " places");
@@ -524,7 +670,18 @@
     sortRow.hidden = true;
   }
   function styleOf(category) { return catalogue[category] || { emoji: "?", label: category }; }
-  function directionText(entry) { return G.formatDistance(entry.distance) + " " + G.forecast.compassName(entry.bearing); }
+  function directionText(entry) { return G.formatDistance(entry.distance) + (entry.bearing == null ? "" : " " + G.forecast.compassName(entry.bearing)); }
+  function matchText(entry) {
+    var text = entry.match;
+    if (entry.centreOutside && !entry.shape) { text += " · outside radius"; }
+    if (entry.withinAccuracy && entry.distance > 0) { text += " · within accuracy"; }
+    return text;
+  }
+  function labelOf(entry) {
+    return entry.categories.map(function (key) {
+      return (entry.hints.includes(key) ? "Possible " : "") + styleOf(key).label;
+    }).join(" / ");
+  }
   function passedText(entry) {
     if (!entry.passed) { return "-"; }
     var p = entry.passed;
@@ -537,7 +694,7 @@
   function whereText(check, entry) {
     var text = check.kind === "circle" ? directionText(entry) : G.formatDistance(entry.distance) + " from the route, passed " + passedText(entry);
     if (check.kind === "points") { text = G.formatDistance(entry.distance) + " from " + passedText(entry); }
-    return entry.centreOutside ? text + " (centre outside; edge may be closer)" : text;
+    return text + " · " + matchText(entry);
   }
 
   function render() {
@@ -546,7 +703,9 @@
     resultsBox.textContent = "";
     var check = answer.check;
     var byCategory = {};
-    answer.entries.forEach(function (entry) { (byCategory[entry.category] = byCategory[entry.category] || []).push(entry); });
+    answer.entries.forEach(function (entry) {
+      entry.categories.forEach(function (key) { (byCategory[key] = byCategory[key] || []).push(entry); });
+    });
     // Nearest hit and count per category, in catalogue order.
     answer.categories.forEach(function (category) {
       var style = styleOf(category);
@@ -554,7 +713,7 @@
       var line = element("div", null, "surroundings-nearest-line");
       line.appendChild(element("span", style.emoji, "place-emoji"));
       line.appendChild(element("span", hits.length
-        ? "nearest " + style.label + ": " + whereText(check, hits[0]) + (hits[0].name ? " (" + hits[0].name + ")" : "") + " · " + hits.length + " in total"
+        ? "nearest " + (hits[0].hints.includes(category) ? "possible " : "") + style.label + ": " + whereText(check, hits[0]) + (hits[0].name ? " (" + hits[0].name + ")" : "") + " · " + hits.length + " in total"
         : style.label + (answer.partial ? ": no known match (partial coverage)" : ": none within " + G.formatDistance(check.radius))));
       if (hits.length) {
         line.classList.add("clickable");
@@ -569,16 +728,22 @@
     var headers = check.kind === "circle" ? ["", "Category", "Name", "Distance", "Direction", "Origin"] : ["", "Category", "Name", "Distance", check.kind === "points" ? "Nearest point" : "Passed", "Origin"];
     var shown = rows.slice(0, LISTED_ROWS).map(function (entry) {
       var style = styleOf(entry.category);
-      var distance = G.formatDistance(entry.distance) + (entry.centreOutside ? " (centre)" : "");
-      return { cells: [style.emoji, style.label, entry.name || "(unnamed)", distance,
-        check.kind === "circle" ? G.forecast.compassName(entry.bearing) : passedText(entry), entry.origin], entry: entry };
+      var distance = G.formatDistance(entry.distance) + " · " + matchText(entry);
+      return { cells: [style.emoji, labelOf(entry), entry.name || "(unnamed)", distance,
+        check.kind === "circle" ? (entry.bearing == null ? "–" : G.forecast.compassName(entry.bearing)) : passedText(entry), entry.origin], entry: entry };
     });
     resultsBox.appendChild(G.table(headers, shown, function (row) { centreOn(row.entry); }));
     if (rows.length > LISTED_ROWS) { resultsBox.appendChild(element("p", "… " + (rows.length - LISTED_ROWS) + " more in the export.", "note")); }
     // The checked area, list, map and exports all use the same set of OSM ids.
     answer.entries.forEach(function (entry) {
-      G.placeMarker(L.extend({}, entry, { far_centre: entry.distance > 3 * check.radius }),
-        entry.category, entry.origin === "live").addTo(resultLayer);
+      if (entry.shape) {
+        var polygons = entry.shape.polygons;
+        var options = { color: styleOf(entry.category).colour, weight: 2, fillOpacity: 0.12, interactive: false };
+        if (entry.hints.includes(entry.category)) { options.dashArray = "4 4"; }
+        (polygons.length ? L.polygon(polygons, options) : L.polyline(entry.shape.lines, options)).addTo(resultLayer);
+      }
+      G.placeMarker(L.extend({}, entry, { far_centre: entry.distance > 3 * check.radius, label: labelOf(entry),
+        matchText: matchText(entry) }), entry.category, entry.origin === "live").addTo(resultLayer);
     });
     byId("surroundings-summary").hidden = false;
     actionsRow.hidden = false;
@@ -611,7 +776,7 @@
       G.setWindowCollapsed(placesWindow, true);
     }
     var padding = placesWindow.classList.contains("collapsed") ? 0 : placesWindow.offsetWidth + 12;
-    map.fitBounds([[entry.lat, entry.lon], [entry.lat, entry.lon]], {
+    map.fitBounds(entry.shape ? entry.shape.lines.flat() : [[entry.lat, entry.lon], [entry.lat, entry.lon]], {
       maxZoom: Math.max(map.getZoom(), 17), paddingBottomRight: [padding, 0]
     });
   }
@@ -756,7 +921,10 @@
     if (record) { G.checkSurroundings(L.extend(G.recordTarget(record), { radius: inputRadius() })); }
   });
   onlineButton.addEventListener("click", function () {
-    if (currentCheck && currentCheck.kind === "points" && !pending) { run(currentCheck, true); }
+    if (currentCheck && !pending && liveAvailable) { run(currentCheck, true); }
+  });
+  refreshButton.addEventListener("click", function () {
+    if (currentCheck && currentCheck.kind === "points" && !pending && liveAvailable) { run(currentCheck, "all"); }
   });
   runButton.addEventListener("click", function () {
     if (!currentCheck) { return; }
@@ -768,6 +936,8 @@
   // Editing controls never submits coordinates. Invalidate all old results,
   // including pending requests and exports, before changing the outline.
   function changed() {
+    onlineButton.hidden = true;
+    refreshButton.hidden = true;
     if (!currentCheck) { G.setEmbeddedPlacesVisible(G.activePlaceCategories()); return; }
     if (currentCheck.kind === "points") { checkPoints(); return; }
     cancelRequest();
@@ -890,7 +1060,7 @@
       profile: answer.profile,
       categories: answer.categories.join(" "),
       query_time_utc: answer.queryTime,
-      answered_from: answer.from === "live" ? "live Overpass" : succeeded ? "embedded data (overpass_<stamp>.json)" : "no saved coverage",
+      answered_from: online.local_osm || (answer.from === "live" ? "live Overpass" : succeeded ? "embedded data (overpass_<stamp>.json)" : "no saved coverage"),
       endpoint: answer.from === "live" ? answer.endpoint : answer.failed ? "live check failed" : "none (no request)",
       recorded: "not recorded"
     };
@@ -900,7 +1070,12 @@
     return {
       nearest_record: p ? p.n : null,
       nearest_lat: p ? p.lat : null, nearest_lon: p ? p.lon : null,
-      passed_local: p && p.local ? G.localIso(p.local, p.off) : null
+      passed_local: p && p.local ? G.localIso(p.local, p.off) : null,
+      match: entry.match, accuracy_m: entry.accuracy, within_accuracy: entry.withinAccuracy,
+      linked_osm: entry.linked || null, matched_categories: (entry.categories || []).join(" "),
+      possible_categories: (entry.hints || []).join(" "),
+      nearest_edge_lat: entry.nearest && entry.match === "edge" ? entry.nearest[0] : null,
+      nearest_edge_lon: entry.nearest && entry.match === "edge" ? entry.nearest[1] : null
     };
   }
   byId("surroundings-export-csv").addEventListener("click", function () {
@@ -908,18 +1083,20 @@
     var metadata = checkMetadata();
     var metadataKeys = Object.keys(metadata);
     var header = metadataKeys.concat(["category", "category_label", "name", "osm_type", "osm_id", "latitude", "longitude", "distance_m", "bearing_deg", "direction",
-      "centre_outside", "passed_local", "origin", "nearest_record", "nearest_lat", "nearest_lon"]);
+      "centre_outside", "passed_local", "origin", "nearest_record", "nearest_lat", "nearest_lon",
+      "match", "accuracy_m", "within_accuracy", "linked_osm", "matched_categories", "possible_categories", "nearest_edge_lat", "nearest_edge_lon"]);
     var entries = answer.entries.length ? answer.entries : [null];
     var rows = entries.map(function (entry) {
       var cells = metadataKeys.map(function (key) { return metadata[key]; });
       var p = referencePoint(entry || {});
       cells = cells.concat([
-        entry && entry.category, entry && styleOf(entry.category).label, entry ? entry.name : answer.partial ? "(no confirmed matches)" : "(no results)",
+        entry && entry.category, entry && labelOf(entry), entry ? entry.name : answer.partial ? "(no confirmed matches)" : "(no results)",
         entry && entry.osm_type, entry && entry.osm_id, entry && entry.lat, entry && entry.lon,
         entry && Math.round(entry.distance), entry && entry.bearing !== undefined ? Math.round(entry.bearing) : "",
         entry && entry.bearing !== undefined ? G.forecast.compassName(entry.bearing) : "",
         entry ? (entry.centreOutside ? "yes" : "no") : "", p.passed_local, entry && entry.origin,
-        p.nearest_record, p.nearest_lat, p.nearest_lon
+        p.nearest_record, p.nearest_lat, p.nearest_lon, p.match, p.accuracy_m, p.within_accuracy,
+        p.linked_osm, p.matched_categories, p.possible_categories, p.nearest_edge_lat, p.nearest_edge_lon
       ]);
       return cells.map(G.csvCell).join(",");
     });
@@ -930,8 +1107,8 @@
     if (!answer) { return; }
     var check = answer.check;
     var features = answer.entries.map(function (entry) {
-      return { type: "Feature", geometry: { type: "Point", coordinates: [entry.lon, entry.lat] },
-        properties: L.extend(referencePoint(entry), { category: entry.category, category_label: styleOf(entry.category).label, name: entry.name, osm_type: entry.osm_type, osm_id: entry.osm_id,
+      return { type: "Feature", geometry: G.placeGeometry.geoJSON(entry),
+        properties: L.extend(referencePoint(entry), { category: entry.category, category_label: labelOf(entry), name: entry.name, osm_type: entry.osm_type, osm_id: entry.osm_id,
           distance_m: Math.round(entry.distance), bearing_deg: entry.bearing === undefined ? null : Math.round(entry.bearing),
           centre_outside: !!entry.centreOutside, origin: entry.origin }) };
     });

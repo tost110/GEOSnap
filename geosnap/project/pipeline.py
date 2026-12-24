@@ -116,6 +116,7 @@ from geosnap.online.http_client import (
     OnlineServiceError,
     default_user_agent,
 )
+from geosnap.online.local_osm import local_places
 from geosnap.online.nominatim import AddressLookup
 from geosnap.online.overpass import (
     OUTPUT_LIMIT,
@@ -160,6 +161,7 @@ class PipelinePhase(Enum):
     EXPORTING = "exporting"
     ANALYSING = "analysing"
     QUERYING_ONLINE = "querying online services"
+    LOCAL_PLACES = "reading local OSM places"
     BUILDING_MAP = "building map"
 
 
@@ -314,6 +316,8 @@ class OnlineRunSummary:
     # a check offline only inside them; the browser does not rebuild them.
     overpass_anchor_positions: list[tuple[float, float]] = field(default_factory=list)
     overpass_places: int = 0
+    local_osm: str = ""
+    local_count: int = 0
     overpass_error: str | None = None
     overpass_query: str | None = None
     overpass_remark: str | None = None
@@ -746,7 +750,20 @@ def _execute(
 
     places: dict[str, list[Place]] = {}
     case_places = list(request.case_places)
-    if online.enabled and not reading_cancelled:
+    if settings.map.local_places_path and not reading_cancelled:
+        observer.on_phase(PipelinePhase.LOCAL_PLACES)
+        path = app_root / settings.map.local_places_path
+        result.online.local_osm = path.name
+        positions = [(p.point.latitude, p.point.longitude) for p in selected]
+        positions.extend((p.latitude, p.longitude) for p in undated_selected)
+        try:
+            places = local_places(path, positions, online.overpass_radius_m,
+                                  online.overpass_categories, is_cancelled)
+            result.online.local_count = sum(map(len, places.values()))
+        except (ValueError, OSError) as error:
+            result.warnings.append(f"Local OSM places unavailable: {error}")
+            logger.warning("%s", result.warnings[-1])
+    elif online.enabled and not reading_cancelled:
         observer.on_phase(PipelinePhase.QUERYING_ONLINE)
         client = online_client or OnlineClient(default_user_agent())
         places, case_places = _query_online_services(
@@ -874,7 +891,8 @@ def _execute(
         thinning_stride=stride,
         online_enabled=online.enabled,
         overpass_endpoint=online.overpass_browser_endpoint or online.overpass_endpoint,
-        overpass_configured_categories=tuple(online.overpass_categories) if online.enabled else (),
+        overpass_configured_categories=tuple(online.overpass_categories) if online.enabled or result.online.local_osm else (),
+        local_osm=result.online.local_osm,
         overpass_categories=tuple(result.online.overpass_queried_categories),
         overpass_succeeded=(
             result.online.overpass_query is not None and result.online.overpass_error is None
@@ -1641,6 +1659,8 @@ def _metadata_document(
         },
         "online": {
             "enabled": result.online.enabled,
+            "local_osm": result.online.local_osm,
+            "local_places": result.online.local_count,
             "tiles_forced_offline": result.online.tiles_forced_offline,
             "cancelled": result.online.cancelled,
             "nominatim": {

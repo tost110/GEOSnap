@@ -120,7 +120,8 @@ __MAP_CSS__
         <div id="surroundings-target">Choose a source or click a point on the map.</div>
         <div class="surroundings-row" id="surroundings-controls" hidden>
           <button type="button" id="surroundings-run" data-tip="Repeat the selected check with the current categories and radius">Check again</button>
-          <button type="button" id="surroundings-live" hidden data-tip="Send the indicated search circles to the configured Overpass service for this source">Check online</button>
+          <button type="button" id="surroundings-live" hidden data-tip="Send this search to Overpass. Refresh online also works when saved results are empty.">Check online</button>
+          <button type="button" id="surroundings-refresh" hidden data-tip="Send all search areas of this source to Overpass, including areas with saved results">Refresh all online</button>
           <button type="button" id="surroundings-clear" data-tip="Forget the check and restore all ticked embedded places">Clear</button>
         </div>
         <div id="surroundings-status" role="status"></div>
@@ -239,6 +240,7 @@ __MAP_FORECAST_MODEL_JS__
 __MAP_CRYSTAL_BALL_JS__
 </script>
 <script>
+__MAP_PLACE_GEOMETRY_JS__
 __MAP_ONLINE_JS__
 </script>
 <script>
